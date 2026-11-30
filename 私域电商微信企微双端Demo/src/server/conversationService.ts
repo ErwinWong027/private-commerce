@@ -5,6 +5,7 @@ import { describeCustomerImage } from "./imageVision";
 import { normalizeVoice } from "./mediaPipeline";
 import { selectTriggeredImageAsset } from "./imageTriggers";
 import { ForbiddenError } from "./identity";
+import { isIntakeWelcome, restoreIntakeState } from "./intake";
 import type { DealAdvanceAction, DealStage, MessageRecord } from "@/types";
 
 export class NotFoundError extends Error {}
@@ -31,7 +32,32 @@ export function describeMessageForLlm(item: MessageRecord): string {
   return composeImageText(item.content, item.imageDescription);
 }
 
-export async function handleCustomerMessage(sessionId: string, customerId: string, content: string, mediaPath: string | null = null) {
+function matchesPreviousAiReply(messages: MessageRecord[], segments: string[]): boolean {
+  if (!segments.length) return false;
+
+  // 按实际已发消息回溯。中间可能有几轮没有发出回复。
+  const previousSegments: string[] = [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.actor === "agent" || (message.actor === "customer" && previousSegments.length)) break;
+    if (message.actor === "ai" && message.contentType === "text") previousSegments.push(message.content);
+  }
+  return previousSegments.length === segments.length
+    && segments.every((segment, index) => segment === previousSegments[segments.length - 1 - index]);
+}
+
+const sessionTurns = new Map<string, Promise<unknown>>();
+
+export function handleCustomerMessage(sessionId: string, customerId: string, content: string, mediaPath: string | null = null) {
+  const previous = sessionTurns.get(sessionId) ?? Promise.resolve();
+  const turn = previous.catch(() => undefined).then(() => processCustomerMessage(sessionId, customerId, content, mediaPath));
+  sessionTurns.set(sessionId, turn);
+  return turn.finally(() => {
+    if (sessionTurns.get(sessionId) === turn) sessionTurns.delete(sessionId);
+  });
+}
+
+async function processCustomerMessage(sessionId: string, customerId: string, content: string, mediaPath: string | null) {
   const repo = getRepository();
   const conversation = repo.getConversation(sessionId, "customer");
   if (!conversation) throw new NotFoundError("会话不存在");
@@ -79,12 +105,21 @@ export async function handleCustomerMessage(sessionId: string, customerId: strin
       aiMessage = composeImageText(content, imageDescription);
     }
   }
-  const history = conversation.messages.slice(-8).map((item) => ({
+  const openingMessage = conversation.messages[0];
+  const canCollectIntake = openingMessage?.actor === "ai" && isIntakeWelcome(openingMessage.content)
+    && conversation.dealState.stage === "consulting"
+    && !conversation.tickets.some((ticket) => ticket.status !== "resolved" || ticket.triggerType === "推荐");
+  const intake = content && !mediaPath && canCollectIntake
+    ? restoreIntakeState(conversation.messages, conversation.decisions)
+    : undefined;
+  const history = (intake ? conversation.messages : conversation.messages.slice(-8)).map((item) => ({
     role: item.actor === "customer" ? "user" as const : item.actor === "system" ? "system" as const : "assistant" as const,
     content: describeMessageForLlm(item),
   }));
   // 图片描述必须随 aiMessage 一起进入编排，否则识图结果不会影响回复。
-  const { decision, nextStage } = await runPresalesGraph({ message: aiMessage, history, dealState: conversation.dealState });
+  const { decision: proposedDecision, nextStage, intakeState } = await runPresalesGraph({
+    message: aiMessage, history, dealState: conversation.dealState, intake,
+  });
   if (repo.getSessionStatus(sessionId) === "human_serving") {
     return { mode: "human" as const, message: customerMessage, conversation: repo.getConversation(sessionId, "customer") };
   }
@@ -94,26 +129,35 @@ export async function handleCustomerMessage(sessionId: string, customerId: strin
   if (!imageOnly && nextStage !== conversation.dealState.stage) {
     repo.setDealState(sessionId, { stage: nextStage, trackingNo: conversation.dealState.trackingNo });
   }
-  const baseTurn = repo.recordAutomatedDecision(sessionId, customerMessage.id, content, decision);
+  const decision = !proposedDecision.silentIntercept && matchesPreviousAiReply(conversation.messages, proposedDecision.reply)
+    ? {
+        ...proposedDecision,
+        reply: [],
+        boundaryDecision: `${proposedDecision.boundaryDecision}（与上次 AI 回复相同，已跳过发送）`,
+      }
+    : proposedDecision;
+  const savedDecision = intakeState ? { ...decision, toolResult: { openingIntake: intakeState } } : decision;
+  const baseTurn = repo.recordAutomatedDecision(sessionId, customerMessage.id, content, savedDecision);
   const sentMediaPaths = conversation.messages.map((item) => item.mediaPath).filter((value): value is string => Boolean(value));
-  const triggeredAsset = selectTriggeredImageAsset({
+  const triggeredAsset = decision.silentIntercept ? null : selectTriggeredImageAsset({
     intent: decision.intent,
     subIntent: decision.subIntent,
     message: content,
     sentMediaPaths,
     stage: repo.getDealState(sessionId).stage,
   });
-  // 多段回复逐条“发出”：首条前 2 秒缓冲，段间 2 秒间隔；中途人工接管则停止后续发送。
+  // 开场问卷直接回复。普通回复仍按原有间隔发送。
   const segments = decision.silentIntercept
     ? []
     : (Array.isArray(decision.reply) ? decision.reply : [decision.reply]).filter(Boolean).map((item) => String(item));
   const replyMessages: MessageRecord[] = [];
   for (let index = 0; index < segments.length; index += 1) {
     if (repo.getSessionStatus(sessionId) === "human_serving") break;
-    await sleep(index === 0 ? AI_REPLY_INITIAL_DELAY_MS : AI_REPLY_INTERVAL_MS);
+    if (!intakeState) await sleep(index === 0 ? AI_REPLY_INITIAL_DELAY_MS : AI_REPLY_INTERVAL_MS);
     replyMessages.push(repo.appendMessage(sessionId, "ai", null, segments[index]));
   }
   if (replyMessages.length) repo.countAiReply(replyMessages.length);
+  const reply = replyMessages.at(-1) ?? null;
   let triggeredImage: MessageRecord | null = null;
   if (triggeredAsset && repo.getSessionStatus(sessionId) !== "human_serving") {
     await sleep(AI_REPLY_INTERVAL_MS);
@@ -121,7 +165,7 @@ export async function handleCustomerMessage(sessionId: string, customerId: strin
   }
   const turn = {
     customer: baseTurn.customer,
-    reply: replyMessages.length ? replyMessages[replyMessages.length - 1] : null,
+    reply,
     ticket: baseTurn.ticket,
   };
   return { mode: "ai" as const, decision, turn, triggeredImage, conversation: repo.getConversation(sessionId, "customer") };

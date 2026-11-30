@@ -1,16 +1,16 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { DealStage, DealState, DEAL_STAGE_LABELS, PresalesDecision } from "@/types";
 import { joinReplySegments } from "./replyConstraints";
-import { runPresalesSkillOrchestrator } from "./presalesOrchestrator";
+import { runPresalesSkillOrchestrator, type OrchestratedPresalesDecision } from "./presalesOrchestrator";
+import type { IntakeState } from "./intake";
 import {
-  buildStageAwareShippingReply,
   detectRedlineViolation,
   enforceReplyDiscipline,
   isShippingQuestion,
   nextStageFromCustomer,
   StageDecisionInput,
 } from "./dealStage";
-import { planAndRenderOrderReply } from "./presalesPlan";
+import { planOrderReply } from "./presalesPlan";
 
 // 真实的 TypeScript LangGraph 编排：把现有售前编排作为一个可复用节点，
 // 再新增「读取演示进度 → 阶段校验 → 正常回复 / 人工分支」的状态图。
@@ -24,12 +24,14 @@ export interface PresalesGraphInput {
   message: string;
   history?: GraphConversationMessage[];
   dealState: DealState;
+  intake?: IntakeState;
 }
 
 export interface PresalesGraphResult {
   decision: PresalesDecision;
   nextStage: DealStage;
   stageNote: string | null;
+  intakeState?: IntakeState;
 }
 
 const lastWrite = <T,>() => ({ reducer: (_prev: T, next: T) => next });
@@ -41,7 +43,8 @@ const GraphState = Annotation.Root({
     default: () => [],
   }),
   dealState: Annotation<DealState>(lastWrite<DealState>()),
-  decision: Annotation<PresalesDecision | null>({
+  intake: Annotation<IntakeState | undefined>(lastWrite<IntakeState | undefined>()),
+  decision: Annotation<OrchestratedPresalesDecision | null>({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
@@ -59,10 +62,29 @@ type GraphStateType = typeof GraphState.State;
 
 function toStageInput(decision: PresalesDecision): StageDecisionInput {
   return {
+    intent: decision.intent,
     toolName: decision.toolName,
     subIntent: decision.subIntent,
     needHuman: decision.needHuman,
     reply: joinReplySegments(decision.reply),
+  };
+}
+
+function handoffWithoutReply(
+  decision: OrchestratedPresalesDecision,
+  reason: "知识盲区" | "口径冲突",
+  message: string,
+): OrchestratedPresalesDecision {
+  return {
+    ...decision,
+    reply: [],
+    needHuman: true,
+    silentIntercept: true,
+    notificationStatus: "pending",
+    interceptReason: "本轮已提交人工，等待客服处理。",
+    handoffTriggerType: reason,
+    handoffSummary: `客户问题：${message}\n需要人工核对口径后回复。`,
+    boundaryDecision: `${reason}，静默转人工`,
   };
 }
 
@@ -71,7 +93,8 @@ async function orchestrateNode(state: GraphStateType): Promise<Partial<GraphStat
   const decision = await runPresalesSkillOrchestrator({
     message: state.message,
     history: state.history,
-    // 发货/时效由本图 plan→render 出话术，编排器跳过会被丢弃的那次对客生成。
+    intake: state.intake,
+    // 发货/时效由本图根据已确认的阶段和知识口径回复。
     delegateOrderReply: true,
   });
   return { decision };
@@ -82,8 +105,7 @@ function routeAfterOrchestrate(state: GraphStateType): "humanBranch" | "stageGat
   return state.decision?.needHuman ? "humanBranch" : "stageGate";
 }
 
-// 节点②：阶段校验。发货/时效走 plan→校验→render（状态约束语义空间，取代「每阶段一句死模板」），
-// 再用红线做最后兜底；其余路径保持既有红线校验；并计算客户侧的确定性进度推进。
+// 节点②：校验阶段和回复口径，并计算客户侧的确定性进度推进。
 async function stageGateNode(state: GraphStateType): Promise<Partial<GraphStateType>> {
   const decision = state.decision;
   if (!decision) {
@@ -92,58 +114,51 @@ async function stageGateNode(state: GraphStateType): Promise<Partial<GraphStateT
   const stageInput = toStageInput(decision);
   const nextStage = nextStageFromCustomer(state.dealState.stage, stageInput);
 
-  // 发货/时效问题：把当前阶段翻译为 State Context，让 LLM 在「引用-only 的封闭事实空间」里规划 + 表达。
   if (isShippingQuestion(stageInput)) {
-    const fallbackReply = buildStageAwareShippingReply(state.dealState);
-    const result = await planAndRenderOrderReply({
+    const result = await planOrderReply({
       message: state.message,
       history: state.history,
       stage: state.dealState.stage,
       trackingNo: state.dealState.trackingNo,
-      fallbackReply,
       redlineCheck: (reply) => detectRedlineViolation(reply, state.dealState.stage),
     });
     const traceStep: PresalesDecision["trace"][number] = {
       id: "trace-stage-plan",
-      title: "成交阶段：Plan→校验→渲染",
+      title: "成交阶段与知识口径校验",
       stage: "output" as const,
       content: [
         `当前进度=${state.dealState.stage}（${DEAL_STAGE_LABELS[state.dealState.stage as DealStage]}）`,
-        `mode=${result.mode}  precision=${result.precision ?? "n/a"}`,
-        result.plan ? `dim=${result.plan.asked_dimension}  plan_basis=${JSON.stringify(result.plan.basis)}` : "plan=无（回退确定性话术）",
+        `precision=${result.precision ?? "n/a"}`,
+        result.plan ? `dim=${result.plan.asked_dimension}  plan_basis=${JSON.stringify(result.plan.basis)}` : "plan=无",
         result.violations.length ? `violations=${result.violations.join(" | ")}` : "violations=none",
         result.redlineHit ? `redline_hit=${result.redlineHit}` : "redline=clear",
       ].join("\n"),
     };
+    const deliveryDecision = result.reply
+      ? { ...decision, reply: [result.reply] }
+      : handoffWithoutReply(decision, result.redlineHit ? "口径冲突" : "知识盲区", state.message);
     return {
       decision: {
-        ...decision,
-        reply: [result.reply],
+        ...deliveryDecision,
         trace: [...decision.trace, traceStep],
       },
       nextStage,
-      stageNote:
-        result.mode === "plan_render"
-          ? "stage_plan_render"
-          : result.redlineHit
-            ? result.redlineHit
-            : "stage_plan_fallback",
+      stageNote: result.reply ? "stage_plan_reply" : "human_handoff",
     };
   }
 
-  // 其余路径：保持既有阶段校验（非发货问题只走红线检测 + 安全兜底）。
+  // 其余路径：回复与实际成交阶段冲突时交人工。
   const discipline = enforceReplyDiscipline(joinReplySegments(decision.reply), state.dealState, stageInput);
   const guardedDecision: PresalesDecision = discipline.corrected
     ? {
-        ...decision,
-        reply: [discipline.reply],
+        ...handoffWithoutReply(decision, "口径冲突", state.message),
         trace: [
           ...decision.trace,
           {
             id: "trace-stage-guard",
             title: "成交阶段校验",
             stage: "output" as const,
-            content: `当前进度=${state.dealState.stage}，命中校验=${discipline.violation}，已用阶段安全话术覆盖。`,
+            content: `当前进度=${state.dealState.stage}，命中校验=${discipline.violation}，静默转人工。`,
           },
         ],
       }
@@ -183,13 +198,16 @@ export async function runPresalesGraph({
   message,
   history = [],
   dealState,
+  intake,
 }: PresalesGraphInput): Promise<PresalesGraphResult> {
-  const finalState = await compiledGraph.invoke({ message, history, dealState });
+  const finalState = await compiledGraph.invoke({ message, history, dealState, intake });
   if (!finalState.decision) {
     throw new Error("LangGraph 未产出售前决策");
   }
+  const { intakeState, ...decision } = finalState.decision;
   return {
-    decision: finalState.decision,
+    decision,
+    intakeState,
     nextStage: finalState.nextStage,
     stageNote: finalState.stageNote,
   };

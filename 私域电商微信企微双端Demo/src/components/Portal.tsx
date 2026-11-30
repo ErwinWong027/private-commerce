@@ -29,23 +29,27 @@ export default function Portal({ role }: { role: PortalRole }) {
 
   const authHeaders = useCallback((extra: Record<string, string> = {}) => ({ ...extra, [IDENTITY_HEADER]: token }), [token]);
 
-  const refresh = useCallback(async () => {
-    if (!token) return;
+  const refresh = useCallback(async (signal?: AbortSignal): Promise<ConversationDetail | null> => {
+    if (!token) return null;
+    let latestConversation: ConversationDetail | null = null;
     try {
-      const listResponse = await fetch("/api/conversations", { cache: "no-store", headers: authHeaders() });
+      const listResponse = await fetch("/api/conversations", { cache: "no-store", headers: authHeaders(), signal });
+      if (!listResponse.ok) throw new Error("会话列表同步失败");
       const list = await listResponse.json() as { conversations: ConversationSummary[] };
       setConversations(list.conversations);
       const targetId = activeId || list.conversations[0]?.id;
       if (targetId) {
-        const detailResponse = await fetch(`/api/conversations/${targetId}`, { cache: "no-store", headers: authHeaders() });
+        const detailResponse = await fetch(`/api/conversations/${targetId}`, { cache: "no-store", headers: authHeaders(), signal });
         if (detailResponse.ok) {
           const detail = await detailResponse.json() as { conversation: ConversationDetail };
-          setConversation(detail.conversation);
+          latestConversation = detail.conversation;
+          setConversation(latestConversation);
           // GET 详情已改为纯只读，未读清零必须显式调用。
-          await fetch(`/api/conversations/${targetId}/read`, { method: "POST", headers: authHeaders() });
+          await fetch(`/api/conversations/${targetId}/read`, { method: "POST", headers: authHeaders(), signal });
         }
       }
     } catch { setNotice("同步暂时失败，将自动重试"); }
+    return latestConversation;
   }, [activeId, authHeaders, token]);
 
   useEffect(() => {
@@ -104,12 +108,14 @@ export default function Portal({ role }: { role: PortalRole }) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if ((!text.trim() && !pendingImage) || !conversation || busy) return;
+    const sessionId = conversation.id;
+    const lastSequence = conversation.messages.at(-1)?.sequence ?? 0;
     const outgoing = text.trim();
     const outgoingImage = pendingImage;
+    const optimisticId = role === "customer" ? `optimistic-${Date.now()}` : null;
     setBusy(true); setNotice("");
-    if (role === "customer") {
-      const optimisticId = `optimistic-${Date.now()}`;
-      setConversation((current) => current ? {
+    if (optimisticId) {
+      setConversation((current) => current?.id === sessionId ? {
         ...current,
         messages: [...current.messages, {
           id: optimisticId,
@@ -124,15 +130,34 @@ export default function Portal({ role }: { role: PortalRole }) {
           createdAt: new Date().toISOString(),
         }],
       } : current);
-      setText("");
-      setPendingImage(null);
     }
     const endpoint = role === "customer" ? "/api/chat" : "/api/agent/reply";
-    const response = await fetch(endpoint, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ sessionId: conversation.id, message: outgoing, mediaUrl: outgoingImage ?? undefined }) });
-    const payload = await response.json() as { error?: string; draft?: string };
-    if (response.ok) setText(""); else setNotice(payload.error || "发送失败");
-    setBusy(false);
-    await refresh();
+    let sendError = "";
+    try {
+      const response = await fetch(endpoint, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ sessionId, message: outgoing, mediaUrl: outgoingImage ?? undefined }) });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        sendError = payload?.error || "发送失败";
+      }
+    } catch {
+      sendError = "连接中断，发送结果未确认。请核对会话后再决定是否重发。";
+    } finally {
+      const latest = await refresh(AbortSignal.timeout(3000));
+      const saved = latest?.id === sessionId && latest.messages.some((message) =>
+        message.sequence > lastSequence && message.actor === role && message.senderId === user?.id
+        && message.content === outgoing && message.mediaPath === outgoingImage);
+      if (!sendError || saved) {
+        setText((current) => current === text ? "" : current);
+        setPendingImage((current) => current === outgoingImage ? null : current);
+      }
+      if (sendError) {
+        if (optimisticId) setConversation((current) => current?.id === sessionId ? {
+          ...current, messages: current.messages.filter((message) => message.id !== optimisticId),
+        } : current);
+        setNotice(saved ? "消息已写入会话，发送响应未返回。" : sendError);
+      }
+      setBusy(false);
+    }
   }
 
   async function handoff(ticketId: string, action: "take_over" | "resolve") {

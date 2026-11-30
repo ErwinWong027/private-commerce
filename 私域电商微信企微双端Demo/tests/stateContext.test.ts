@@ -15,9 +15,7 @@ describe("stateContext：阶段 → 封闭事实集 + 业务口径", () => {
     const ctx = buildStateContext("consulting", null);
     assert.deepEqual(ctx.confirmed, []);
     assert.equal(ctx.unknown.length, Object.keys(ORDER_FACTS).length);
-    for (const id of ["SHIP_AFTER_PAYMENT", "ETA_AFTER_PICKUP", "NOT_IMMEDIATE_AFTER_PAY", "SHIP_FLOW"]) {
-      assert.ok(ctx.policy.includes(id as never), `口径应可用 ${id}`);
-    }
+    assert.deepEqual(ctx.policy, ["SHIP_AFTER_PAYMENT", "ETA_AFTER_PICKUP"]);
   });
 
   it("awaiting_review：仅 PAYMENT_SUBMITTED 已确认", () => {
@@ -45,7 +43,6 @@ describe("derivePrecision：最大合理精度（按证据推导）", () => {
   // 场景 1/2/5/6/7：只有 48h SLA → BOUNDED
   it("ship_time @待核对 + 仅 SLA → BOUNDED（场景1/2/5/7）", () => {
     assert.equal(derivePrecision(["SHIP_AFTER_PAYMENT"], atReview, "ship_time"), "BOUNDED");
-    assert.equal(derivePrecision(["NOT_IMMEDIATE_AFTER_PAY", "SHIP_AFTER_PAYMENT"], atReview, "ship_time"), "BOUNDED");
   });
 
   // 核心原则：付款不是发货的充分条件——只有付款事实时，「何时发」推不出 EXACT
@@ -74,10 +71,6 @@ describe("derivePrecision：最大合理精度（按证据推导）", () => {
     assert.equal(derivePrecision([], atReview, "ship_time"), "NON_COMMITTAL");
   });
 
-  // 流程问题：只有流程 RULE → CONDITIONAL
-  it("flow + 仅 SHIP_FLOW RULE → CONDITIONAL（场景9流程可答）", () => {
-    assert.equal(derivePrecision(["SHIP_FLOW"], atReview, "flow"), "CONDITIONAL");
-  });
 });
 
 describe("clampPrecision：LLM 自报更高 → 钳回证据支持的精度", () => {

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { PAYMENT_CODE_ASSET, QUOTE_SHEET_ASSET } from "../src/server/imageAssets";
+import { QUOTE_SHEET_ASSET } from "../src/server/imageAssets";
 import { selectTriggeredImageAsset } from "../src/server/imageTriggers";
 import { PresalesRepository } from "../src/server/repository";
 
@@ -17,11 +17,9 @@ before(() => {
 after(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
 
 describe("客服发图物料", () => {
-  it("报价表与收款码素材存在", () => {
+  it("报价表素材存在", () => {
     assert.ok(existsSync(path.join(process.cwd(), "public", "assets", "quote-sheet.png")));
-    assert.ok(existsSync(path.join(process.cwd(), "public", "assets", "payment-code.png")));
     assert.equal(QUOTE_SHEET_ASSET, "/assets/quote-sheet.png");
-    assert.equal(PAYMENT_CODE_ASSET, "/assets/payment-code.png");
   });
 });
 
@@ -44,21 +42,13 @@ describe("发图触发规则(基于真实聊天记录归纳)", () => {
     );
   });
 
-  it("付款关键词即使子意图漏标也发送收款码", () => {
+  it("付款关键词及支付方式子意图均不自动发收款码", () => {
     assert.equal(
       selectTriggeredImageAsset({ intent: "fulfillment_payment", subIntent: "general", message: "我要付款，怎么付？", sentMediaPaths: [], stage: "awaiting_payment" }),
-      PAYMENT_CODE_ASSET,
-    );
-  });
-  it("首次进入付款环节(询问支付方式)发送收款码", () => {
-    assert.equal(
-      selectTriggeredImageAsset({ intent: "fulfillment_payment", subIntent: "payment_methods", sentMediaPaths: [], stage: "awaiting_payment" }),
-      PAYMENT_CODE_ASSET,
+      null,
     );
     assert.equal(
-      selectTriggeredImageAsset({
-        intent: "fulfillment_payment", subIntent: "payment_methods", sentMediaPaths: [PAYMENT_CODE_ASSET], stage: "awaiting_payment",
-      }),
+      selectTriggeredImageAsset({ intent: "fulfillment_payment", subIntent: "payment_methods", message: "发一下收款码", sentMediaPaths: [], stage: "awaiting_payment" }),
       null,
     );
   });
@@ -78,17 +68,13 @@ describe("发图触发规则(基于真实聊天记录归纳)", () => {
     );
   });
 
-  it("已进入待核对及之后阶段不再发报价表/收款码", () => {
+  it("已进入待核对及之后阶段不再发报价表", () => {
     for (const stage of ["awaiting_review", "awaiting_shipment", "awaiting_pickup", "picked_up", "in_transit"] as const) {
       assert.equal(selectTriggeredImageAsset({ intent: "pricing", subIntent: "general", sentMediaPaths: [], stage }), null);
-      assert.equal(
-        selectTriggeredImageAsset({ intent: "fulfillment_payment", subIntent: "payment_methods", sentMediaPaths: [], stage }),
-        null,
-      );
     }
   });
 
-  it("价格触发优先于付款触发", () => {
+  it("报价表按意图触发", () => {
     assert.equal(
       selectTriggeredImageAsset({ intent: "pricing", subIntent: "payment_methods", sentMediaPaths: [], stage: "consulting" }),
       QUOTE_SHEET_ASSET,

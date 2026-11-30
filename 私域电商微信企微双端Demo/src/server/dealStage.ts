@@ -5,6 +5,7 @@ import {
   DealAdvanceAction,
   DealStage,
   DealState,
+  PresalesIntent,
 } from "@/types";
 
 // 纯逻辑：轻量成交进度状态机 + 话术红线 + T02 防跳步校验。
@@ -18,6 +19,7 @@ function stageIndex(stage: DealStage): number {
 
 // 决策中与阶段推进相关的最小字段。
 export interface StageDecisionInput {
+  intent?: PresalesIntent;
   toolName: string | null;
   subIntent?: string;
   needHuman: boolean;
@@ -26,7 +28,8 @@ export interface StageDecisionInput {
 
 // 客户消息驱动的确定性自动推进：只允许前进，且最多推进到「待核对」，其余靠企微按钮手动推进。
 export function nextStageFromCustomer(stage: DealStage, decision: StageDecisionInput): DealStage {
-  if (decision.toolName !== "fulfillment") {
+  const paymentHandoff = decision.intent === "fulfillment_payment" && decision.subIntent === "payment_methods";
+  if (decision.toolName !== "fulfillment" && !paymentHandoff) {
     return stage;
   }
   let target = stage;

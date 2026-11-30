@@ -9,9 +9,11 @@ export type HandoffTriggerType =
   | "敏感功效"
   | "效果反馈"
   | "个体健康适配"
+  | "推荐"
   | "低置信度"
   | "客户点名人工"
   | "付款承接"
+  | "购买意向"
   | "订单确认"
   | "口径冲突"
   | "承接超时"
@@ -71,7 +73,7 @@ export const DEAL_ACTIONS: Array<{ action: DealAdvanceAction; label: string; fro
 ];
 export interface DashboardState { conversations: ConversationSummary[]; activeConversation: ConversationDetail | null; metrics: Record<string, number> }
 
-export type PresalesIntent = "greeting" | "identity" | "handoff" | "risk" | "fulfillment_payment" | "pricing" | "authenticity" | "version" | "unknown";
+export type PresalesIntent = "greeting" | "identity" | "handoff" | "risk" | "fulfillment_payment" | "pricing" | "authenticity" | "version" | "storage" | "unknown";
 export interface PresalesTraceStep {
   id: string;
   title: string;

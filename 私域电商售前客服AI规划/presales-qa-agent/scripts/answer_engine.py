@@ -322,6 +322,7 @@ def get_fulfillment_info(kb):
         "payment_unavailable": fp.get("payment_unavailable", ""),
         "shipping_origin": fp.get("shipping_origin", ""),
         "ship_time": fp.get("ship_time", ""),
+        "shipping_carrier": fp.get("shipping_carrier", ""),
         "delivery_time": fp.get("delivery_time", ""),
         "freight": fp.get("freight", ""),
         "screenshot_handoff": fp.get("screenshot_handoff", ""),
@@ -528,6 +529,7 @@ def main():
   manual_promo  人工议价检测      --msg "优惠10"
   authenticity  正品验真凭据      （无需参数）
   fulfillment   物流支付口径      （无需参数）
+  storage       储存口径          （无需参数）
   product       商品版本详情      --version 日版
   all_products  全部商品概览      （无需参数）
   replay        回归测试          --replay test_cases.yaml
@@ -554,6 +556,10 @@ def main():
             "fulfillment": lambda: get_fulfillment_info(kb),
             "product": lambda: get_product_info(kb, args.version),
             "all_products": lambda: get_all_products(kb),
+        "storage": lambda: {
+            key: kb.get("usage_storage", {}).get(key)
+            for key in ("storage_unopened", "storage_opened")
+        },
         }
         func = tool_map.get(args.tool)
         if func:

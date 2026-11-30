@@ -76,6 +76,8 @@ authenticity_proofs:
     - "绝对正品 / 官方唯一授权 / 国家级等绝对化表述"
 
 # 合规话术白名单（reference）——risk 意图只能走此处，超白名单转人工
+risk_effect_replies: {"appetite_effect": "", "single_dose_weight": "", "course_weight": ""} # 双端 Demo 可选；值为单行 JSON 对象。只对配置了话术的类别直答
+
 compliance_whitelist:
   - intent: 效果承诺
     trigger_words: ["效果", "保证", "有没有用"]
@@ -97,6 +99,7 @@ fulfillment_payment:
   payment_unavailable: "暂不支持货到付款"
   shipping_origin: "深圳"
   ship_time: "48 小时内发出"
+  shipping_carrier: "发顺丰快递"
   delivery_time: "揽收后 2-3 天送达"
   freight: "满 99 包邮，不满收 10 元运费"
   screenshot_handoff: "收到付款截图后转人工核对订单要素，不确认收款成功"
@@ -107,6 +110,7 @@ usage_storage:
   storage_unopened: "常温干燥存放"
   storage_opened: "避免潮湿"
   side_effects: ""
+  side_effect_reply_variants: []     # 通用副作用问答的固定话术，填写单行 JSON 数组
 
 # 不在售/不在范围（reference）——不报价、不引导代购
 not_in_scope:

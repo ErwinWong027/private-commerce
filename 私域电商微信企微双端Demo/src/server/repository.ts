@@ -2,9 +2,9 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ChatActor, ConversationDetail, ConversationSummary, DealStage, DealState, DecisionRecord, HandoffTicketRecord, MediaAsset, MessageContentType, MessageRecord, PortalRole, SessionStatus, TicketStatus, UserRecord } from "@/types";
+import { INTAKE_WELCOME } from "./intake";
 
 const DEFAULT_DB = path.join(process.cwd(), "data", "presales-demo.db");
-const WELCOME = "哈喽～欢迎添加，专注替西帕肽正品渠道，规格齐全、价优靠谱，支持一对一用量指导，有需要随时滴滴我～";
 type Row = Record<string, unknown>;
 
 function now() { return new Date().toISOString(); }
@@ -178,7 +178,7 @@ export class PresalesRepository {
       this.db.prepare("INSERT OR IGNORE INTO sessions(id,customer_id,status,assigned_agent_id,unread_count,customer_unread_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
         .run("S-001", "U-CUSTOMER-001", "ai_serving", null, 0, 0, t, t);
       this.db.prepare("INSERT OR IGNORE INTO messages(id,session_id,sequence,actor,sender_id,content,created_at) VALUES(?,?,?,?,?,?,?)")
-        .run("M-WELCOME-001", "S-001", 1, "ai", null, WELCOME, t);
+        .run("M-WELCOME-001", "S-001", 1, "ai", null, INTAKE_WELCOME, t);
       this.db.prepare("INSERT OR IGNORE INTO deal_states(session_id,stage,tracking_no,updated_at) VALUES(?,?,?,?)")
         .run("S-001", "consulting", null, t);
       for (const [key, value] of [["total_messages", 1], ["ai_replies", 1], ["handoffs", 0]]) {

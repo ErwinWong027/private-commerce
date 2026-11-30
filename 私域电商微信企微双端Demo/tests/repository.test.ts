@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { INTAKE_WELCOME } from "../src/server/intake";
 import { PresalesRepository } from "../src/server/repository";
 
 const dirs: string[] = [];
@@ -22,10 +23,7 @@ describe("PresalesRepository", () => {
     assert.equal(repo.getUserForRole("customer").name, "林女士");
     assert.equal(detail?.status, "ai_serving");
     assert.equal(detail?.messages[0].sequence, 1);
-    assert.equal(
-      detail?.messages[0].content,
-      "哈喽～欢迎添加，专注替西帕肽正品渠道，规格齐全、价优靠谱，支持一对一用量指导，有需要随时滴滴我～",
-    );
+    assert.equal(detail?.messages[0].content, INTAKE_WELCOME);
     repo.close();
   });
 

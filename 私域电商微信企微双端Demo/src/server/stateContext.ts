@@ -24,11 +24,10 @@ export interface PolicyFact {
   note?: string;
 }
 export const POLICY_FACTS: Record<string, PolicyFact> = {
-  SHIP_AFTER_PAYMENT: { id: "SHIP_AFTER_PAYMENT", kind: "SLA", statement: "付款后 48 小时内安排发出", window: "48小时", note: "具体是否当天发出取决于付款后的订单排号" },
-  NOT_IMMEDIATE_AFTER_PAY: { id: "NOT_IMMEDIATE_AFTER_PAY", kind: "RULE", statement: "付款后不会立即发货，需先核对付款、安排出单" },
+  SHIP_AFTER_PAYMENT: { id: "SHIP_AFTER_PAYMENT", kind: "SLA", statement: "48小时内发货", window: "48小时" },
   ETA_AFTER_PICKUP: { id: "ETA_AFTER_PICKUP", kind: "SLA", statement: "快递揽收后一般 1-3 天送达", window: "1-3天" },
-  SHIP_FLOW: { id: "SHIP_FLOW", kind: "RULE", statement: "正常流程：核对付款 → 安排出单 → 快递揽收 → 送达" },
 };
+
 export type PolicyFactId = keyof typeof POLICY_FACTS;
 
 // 阶段 → 已确认订单事实（累积；与 REDLINES.allowedFrom 对齐）。
