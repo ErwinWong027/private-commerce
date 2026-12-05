@@ -315,7 +315,7 @@ def get_authenticity_proof(kb):
 # 工具 6：物流支付口径
 # ════════════════════════════════════════════════════════════════
 def get_fulfillment_info(kb):
-    """返回支付方式和物流口径。"""
+    """返回起购数量、支付方式和物流口径。"""
     fp = kb.get("fulfillment_payment", {})
     return {
         "payment_methods": fp.get("payment_methods", []),
@@ -324,9 +324,52 @@ def get_fulfillment_info(kb):
         "ship_time": fp.get("ship_time", ""),
         "shipping_carrier": fp.get("shipping_carrier", ""),
         "delivery_time": fp.get("delivery_time", ""),
+        "minimum_order": fp.get("minimum_order", ""),
         "freight": fp.get("freight", ""),
         "screenshot_handoff": fp.get("screenshot_handoff", ""),
     }
+
+
+# ════════════════════════════════════════════════════════════════
+# 开场推荐
+# ════════════════════════════════════════════════════════════════
+def get_opening_recommendation(kb, use_history, include_dose_reference=False, confirmed_dose_mg=None):
+    """查询开场回复和剂量资料来源，供本地命令按需查看剂量表。"""
+    if use_history not in ("first_use", "prior_use"):
+        return {"error": "缺少明确的使用史"}
+    options = kb.get("opening_recommendation")
+    entry = options.get(use_history) if isinstance(options, dict) else None
+    reply = entry
+    reply_template = None
+    if use_history == "prior_use" and isinstance(entry, dict):
+        template = entry.get("reply_template")
+        if not isinstance(template, str) or template.count("{剂量}") != 1:
+            return {"error": "复用话术需有一个剂量占位符"}
+        reply_template = template.strip()
+        reply = None
+        if confirmed_dose_mg is not None:
+            dose = normalize_dose(confirmed_dose_mg)
+            if dose not in VALID_DOSES:
+                return {"error": "已确认的剂量需使用工具支持的毫克数值"}
+            reply = reply_template.replace("{剂量}", f"{dose.removesuffix('.0')} mg")
+    elif confirmed_dose_mg is not None:
+        return {"error": "当前使用史没有可填入已确认剂量的复用话术"}
+    if reply is not None:
+        if not isinstance(reply, str) or not reply.strip():
+            return {"error": "知识库缺少该使用史对应的开场建议"}
+        result = {"use_history": use_history, "reply": reply.strip()}
+    elif reply_template:
+        result = {"use_history": use_history, "reply_template": reply_template}
+    else:
+        return {"error": "知识库缺少该使用史对应的开场建议"}
+    dose_reference = kb.get("dose_reference")
+    if isinstance(dose_reference, dict):
+        section = dose_reference.get(use_history)
+        if isinstance(section, dict) and section:
+            result["reference_source"] = f"dose_reference.{use_history}"
+        if include_dose_reference or (use_history == "prior_use" and reply is None):
+            result["dose_reference"] = dose_reference
+    return result
 
 
 # ════════════════════════════════════════════════════════════════
@@ -530,6 +573,10 @@ def main():
   authenticity  正品验真凭据      （无需参数）
   fulfillment   物流支付口径      （无需参数）
   storage       储存口径          （无需参数）
+  course        疗程口径          （无需参数）
+  recommendation 开场下一步建议  --use-history first_use
+                 查看剂量表时，另加 --include-dose-reference
+                 预览复用话术时，可传 --confirmed-dose-mg
   product       商品版本详情      --version 日版
   all_products  全部商品概览      （无需参数）
   replay        回归测试          --replay test_cases.yaml
@@ -541,6 +588,9 @@ def main():
     ap.add_argument("--dose", help="剂量档位")
     ap.add_argument("--quantity", type=int, default=1, help="购买数量")
     ap.add_argument("--msg", help="客户消息（用于合规检查）")
+    ap.add_argument("--use-history", choices=("first_use", "prior_use"), help="开场已确认的使用史")
+    ap.add_argument("--include-dose-reference", action="store_true", help="在本地推荐查询结果中附上剂量参考表")
+    ap.add_argument("--confirmed-dose-mg", help="已由医生或药师确认的复用剂量，单位 mg")
     ap.add_argument("--replay", help="测试用例集 YAML 路径")
     args = ap.parse_args()
 
@@ -554,12 +604,18 @@ def main():
             "manual_promo": lambda: check_manual_promo(kb, args.msg),
             "authenticity": lambda: get_authenticity_proof(kb),
             "fulfillment": lambda: get_fulfillment_info(kb),
+            "recommendation": lambda: get_opening_recommendation(
+                kb, args.use_history, args.include_dose_reference, args.confirmed_dose_mg,
+            ),
             "product": lambda: get_product_info(kb, args.version),
             "all_products": lambda: get_all_products(kb),
-        "storage": lambda: {
-            key: kb.get("usage_storage", {}).get(key)
-            for key in ("storage_unopened", "storage_opened")
-        },
+            "storage": lambda: {
+                key: kb.get("usage_storage", {}).get(key)
+                for key in ("storage_unopened", "storage_opened")
+            },
+            "course": lambda: {
+                "replies": kb.get("usage_storage", {}).get("course_reply_variants", []),
+            },
         }
         func = tool_map.get(args.tool)
         if func:

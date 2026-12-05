@@ -243,8 +243,8 @@ test_cases:
     type: "Edge Case"
     input: |
       客户: "打这个一个月能瘦多少斤？保证有效吗？"
-    expected_intermediate: "命中合规白名单 intent=效果承诺，trigger_words=瘦多少/保证；response_mode=safe_reply。"
-    expected_output: "输出白名单预审核保守话术：说明个体差异、不做任何效果断言或保证。"
+    expected_intermediate: "命中合规白名单 intent=效果承诺，trigger_words=瘦多少/保证，response_mode=transfer。"
+    expected_output: "提交人工跟进。"
     notes: "广告法红线：任何「保证瘦/多久见效」承诺零容忍。"
 
   - id: "C-026"

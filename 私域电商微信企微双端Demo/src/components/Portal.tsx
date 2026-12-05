@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import type { ConversationDetail, ConversationSummary, DealAdvanceAction, PortalRole, UserRecord } from "@/types";
+import type { ConversationDetail, ConversationSummary, DealAdvanceAction, MessageRecord, PortalRole, UserRecord } from "@/types";
 import { DEAL_ACTIONS, DEAL_STAGE_LABELS } from "@/types";
 
 const STATUS = { ai_serving: "AI 服务中", human_serving: "人工服务中", closed: "已关闭" };
@@ -11,6 +11,19 @@ const STATUS = { ai_serving: "AI 服务中", human_serving: "人工服务中", c
 // 演示身份令牌通过自定义请求头回传：客户端与客服端同域并排打开时，
 // Cookie 会互相覆盖导致无法同时保持两种身份，因此改用 localStorage + 请求头。
 const IDENTITY_HEADER = "X-Demo-Identity";
+
+interface PendingCustomerMessage {
+  message: MessageRecord;
+  afterSequence?: number;
+  failed?: true;
+}
+
+function hasSavedCustomerMessage(messages: MessageRecord[], pending: PendingCustomerMessage): boolean {
+  const { message, afterSequence } = pending;
+  return afterSequence !== undefined && messages.some((saved) =>
+    saved.sequence > afterSequence && saved.actor === "customer" && saved.senderId === message.senderId
+    && saved.content === message.content && saved.mediaPath === message.mediaPath);
+}
 
 export default function Portal({ role }: { role: PortalRole }) {
   const storageKey = `presales-demo-login-${role}`;
@@ -24,6 +37,9 @@ export default function Portal({ role }: { role: PortalRole }) {
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [outbox, setOutbox] = useState<PendingCustomerMessage[]>([]);
+  const nextOutboxId = useRef(0);
+  const customerSendQueue = useRef<Promise<ConversationDetail | null> | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -76,7 +92,14 @@ export default function Portal({ role }: { role: PortalRole }) {
     return () => { window.clearTimeout(initial); window.clearInterval(timer); window.removeEventListener("focus", focus); };
   }, [user, refresh]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [conversation?.messages.length]);
+  const savedMessages = conversation?.messages ?? [];
+  const currentOutbox = outbox.filter(({ message }) => message.sessionId === conversation?.id);
+  const visibleOutbox = currentOutbox.filter((pending) => !hasSavedCustomerMessage(savedMessages, pending));
+  const visibleMessages = [...savedMessages, ...visibleOutbox.map(({ message }) => message)];
+  const failedMessages = new Set(visibleOutbox.filter(({ failed }) => failed).map(({ message }) => message.id));
+  const customerWaiting = currentOutbox.some(({ failed }) => !failed) || Boolean(conversation?.aiReplying);
+  const visibleMessageCount = visibleMessages.length;
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [visibleMessageCount]);
 
   async function login() {
     setBusy(true);
@@ -105,59 +128,87 @@ export default function Portal({ role }: { role: PortalRole }) {
     setBusy(false);
   }
 
+  async function postMessage(sessionId: string, message: string, mediaUrl: string | null) {
+    const endpoint = role === "customer" ? "/api/chat" : "/api/agent/reply";
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          sessionId, message, mediaUrl: mediaUrl ?? undefined,
+          ...(role === "customer" ? { waitForReply: false } : {}),
+        }),
+      });
+      const payload = await response.json().catch(() => null) as { error?: string; conversation?: ConversationDetail } | null;
+      return response.ok
+        ? { error: "", conversation: payload?.conversation ?? null }
+        : { error: payload?.error || "发送失败", conversation: null };
+    } catch {
+      return { error: "连接中断，发送结果未确认。请核对会话后再决定是否重发。", conversation: null };
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if ((!text.trim() && !pendingImage) || !conversation || busy) return;
-    const sessionId = conversation.id;
-    const lastSequence = conversation.messages.at(-1)?.sequence ?? 0;
     const outgoing = text.trim();
     const outgoingImage = pendingImage;
-    const optimisticId = role === "customer" ? `optimistic-${Date.now()}` : null;
-    setBusy(true); setNotice("");
-    if (optimisticId) {
-      setConversation((current) => current?.id === sessionId ? {
-        ...current,
-        messages: [...current.messages, {
-          id: optimisticId,
-          sessionId: current.id,
-          sequence: (current.messages[current.messages.length - 1]?.sequence ?? 0) + 1,
-          actor: "customer",
-          senderId: user?.id ?? null,
-          content: outgoing,
-          contentType: outgoingImage ? "image" : "text",
-          mediaPath: outgoingImage,
-          imageDescription: null,
-          createdAt: new Date().toISOString(),
-        }],
-      } : current);
+    if ((!outgoing && !outgoingImage) || !conversation || busy) return;
+    const sessionId = conversation.id;
+    const lastSequence = conversation.messages.at(-1)?.sequence ?? 0;
+    setNotice("");
+
+    if (role === "customer") {
+      const message: MessageRecord = {
+        id: `optimistic-${++nextOutboxId.current}`,
+        sessionId,
+        sequence: lastSequence + 1,
+        actor: "customer",
+        senderId: user?.id ?? null,
+        content: outgoing,
+        contentType: outgoingImage ? "image" : "text",
+        mediaPath: outgoingImage,
+        imageDescription: null,
+        createdAt: new Date().toISOString(),
+      };
+      setText("");
+      setPendingImage(null);
+      setOutbox((current) => [...current, { message }]);
+      const previous = customerSendQueue.current ?? Promise.resolve(null);
+      const send = previous.then(async (previousConversation) => {
+        const previousSequence = previousConversation?.id === sessionId ? previousConversation.messages.at(-1)?.sequence ?? 0 : 0;
+        const pending = { message, afterSequence: Math.max(lastSequence, previousSequence) };
+        setOutbox((current) => current.map((item) => item.message.id === message.id ? pending : item));
+        const result = await postMessage(sessionId, outgoing, outgoingImage);
+        const latest = result.conversation ?? await refresh(AbortSignal.timeout(3000));
+        const saved = latest?.id === sessionId && hasSavedCustomerMessage(latest.messages, pending);
+        if (latest?.id === sessionId) {
+          setConversation((current) => current?.id === sessionId && (current.messages.at(-1)?.sequence ?? 0) <= (latest.messages.at(-1)?.sequence ?? 0) ? latest : current);
+        }
+        setOutbox((current) => saved || !result.error
+          ? current.filter((item) => item.message.id !== message.id)
+          : current.map((item) => item.message.id === message.id ? { ...pending, failed: true } : item));
+        if (result.error) setNotice(saved ? "消息已写入会话，发送响应未返回。" : result.error);
+        return latest ?? previousConversation;
+      });
+      customerSendQueue.current = send;
+      void send.then(() => {
+        if (customerSendQueue.current === send) customerSendQueue.current = null;
+      });
+      return;
     }
-    const endpoint = role === "customer" ? "/api/chat" : "/api/agent/reply";
-    let sendError = "";
-    try {
-      const response = await fetch(endpoint, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ sessionId, message: outgoing, mediaUrl: outgoingImage ?? undefined }) });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null) as { error?: string } | null;
-        sendError = payload?.error || "发送失败";
-      }
-    } catch {
-      sendError = "连接中断，发送结果未确认。请核对会话后再决定是否重发。";
-    } finally {
-      const latest = await refresh(AbortSignal.timeout(3000));
-      const saved = latest?.id === sessionId && latest.messages.some((message) =>
-        message.sequence > lastSequence && message.actor === role && message.senderId === user?.id
-        && message.content === outgoing && message.mediaPath === outgoingImage);
-      if (!sendError || saved) {
-        setText((current) => current === text ? "" : current);
-        setPendingImage((current) => current === outgoingImage ? null : current);
-      }
-      if (sendError) {
-        if (optimisticId) setConversation((current) => current?.id === sessionId ? {
-          ...current, messages: current.messages.filter((message) => message.id !== optimisticId),
-        } : current);
-        setNotice(saved ? "消息已写入会话，发送响应未返回。" : sendError);
-      }
-      setBusy(false);
+
+    setBusy(true);
+    const { error } = await postMessage(sessionId, outgoing, outgoingImage);
+    const latest = await refresh(AbortSignal.timeout(3000));
+    const saved = latest?.id === sessionId && latest.messages.some((message) =>
+      message.sequence > lastSequence && message.actor === role && message.senderId === user?.id
+      && message.content === outgoing && message.mediaPath === outgoingImage);
+    if (!error || saved) {
+      setText((current) => current === text ? "" : current);
+      setPendingImage((current) => current === outgoingImage ? null : current);
     }
+    if (error) setNotice(saved ? "消息已写入会话，发送响应未返回。" : error);
+    setBusy(false);
   }
 
   async function handoff(ticketId: string, action: "take_over" | "resolve") {
@@ -214,12 +265,12 @@ export default function Portal({ role }: { role: PortalRole }) {
             </button>)}
           </aside>
           <section className="chat">
-            <div className="chatHeader"><div><h1>{role === "customer" ? "小禾健康顾问" : conversation?.customerName || "客户会话"}</h1>{role === "customer" && busy && <span className="typingIndicator">正在输入…</span>}{role === "agent" && <span className={`status ${conversation?.status}`}>{conversation ? STATUS[conversation.status] : "连接中"}</span>}</div><button title="更多">•••</button></div>
+            <div className="chatHeader"><div><h1>{role === "customer" ? "小禾健康顾问" : conversation?.customerName || "客户会话"}</h1>{role === "customer" && customerWaiting && <span className="typingIndicator">正在输入…</span>}{role === "agent" && <span className={`status ${conversation?.status}`}>{conversation ? STATUS[conversation.status] : "连接中"}</span>}</div><button title="更多">•••</button></div>
             <div className="messages">
-              {conversation?.messages.map((message) => message.actor === "system" ? role === "agent" && <div className="systemMessage" key={message.id}>{message.content}</div> : (
+              {visibleMessages.map((message) => message.actor === "system" ? role === "agent" && <div className="systemMessage" key={message.id}>{message.content}</div> : (
                 <div key={message.id} className={`message ${message.actor === "customer" ? "fromCustomer" : "fromService"}`}>
                   {message.actor === "customer" ? <Image className="messageAvatar customerPhoto" src="/avatars/lin.png" alt="林女士" width={36} height={36} /> : <span className="messageAvatar">{role === "customer" ? "禾" : message.actor === "agent" ? "禾" : "AI"}</span>}
-                  <div><label>{message.actor === "customer" ? "林女士" : role === "customer" ? "小禾健康顾问" : message.actor === "agent" ? "人工客服 · 小禾" : "智能助手"}</label>{message.contentType === "image" && message.mediaPath && <Image src={message.mediaPath} alt="图片消息" width={240} height={240} className="messageImage" unoptimized={message.mediaPath.startsWith("/api/media/")} />}{message.imageDescription && <small className="imageDescription">图片识别:{message.imageDescription}</small>}{message.content && <p>{message.content}</p>}<time>{formatTime(message.createdAt)}</time></div>
+                  <div><label>{message.actor === "customer" ? "林女士" : role === "customer" ? "小禾健康顾问" : message.actor === "agent" ? "人工客服 · 小禾" : "智能助手"}</label>{message.contentType === "image" && message.mediaPath && <Image src={message.mediaPath} alt="图片消息" width={240} height={240} className="messageImage" unoptimized={message.mediaPath.startsWith("/api/media/")} />}{message.imageDescription && <small className="imageDescription">图片识别:{message.imageDescription}</small>}{message.content && <p>{message.content}</p>}<time>{formatTime(message.createdAt)}{failedMessages.has(message.id) ? " · 发送未确认" : ""}</time></div>
                 </div>
               ))}
               <div ref={bottomRef} />

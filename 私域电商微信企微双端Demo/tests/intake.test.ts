@@ -6,15 +6,17 @@ import { advanceIntake, INTAKE_WELCOME, readIntakeAnswer, type IntakeState } fro
 import { IDENTITY_HEADER, issueIdentityToken } from "../src/server/identity";
 import { PACKAGE_PHOTO_ASSETS } from "../src/server/imageAssets";
 import { runPresalesSkillOrchestrator } from "../src/server/presalesOrchestrator";
+import { GENERAL_FALLBACK_SYSTEM_PROMPT } from "../src/server/prompts/generalPresalesFallback";
 import { EFFECT_FEEDBACK_SOURCE_QUESTION, matchMedicationFaq } from "../src/server/riskPolicy";
 import { getRepository } from "../src/server/repository";
 import { POST } from "../src/app/api/chat/route";
 import { GET as getConversation } from "../src/app/api/conversations/[id]/route";
-import { POST as updateHandoff } from "../src/app/api/handoff/route";
 import type { ConversationDetail, HandoffTicketRecord, MessageRecord, PresalesDecision } from "../src/types";
 
 const initial: IntakeState = { flags: {} };
 const completeAnswer = "之前打过日版，打到5mg，停了两周";
+const firstUseRecommendation = "第一次打替西从2.5剂量开始打";
+const priorUseRecommendation = "建议把之前用的版本、剂量和停用时间告诉医生或药师，请他们确认是否适合恢复使用。";
 const previousDb = process.env.PRESALES_DB_PATH;
 const previousFoundationKey = process.env.FOUNDATION_MODEL_API_KEY;
 const previousModelKey = process.env.MODEL_API_KEY;
@@ -78,48 +80,41 @@ it("客户索要盒子图时，先发一句固定话术，再发一张包装参�
   }
 });
 
-it("第一条填齐时进入推荐人工流程，客服能看到决策、接管并解决工单", async () => {
+it("第一条填齐时查询开场建议，保存结果并停止开场收集", async () => {
   const { decision, turn } = await send(completeAnswer);
-  assert.equal(decision.needHuman, true);
-  assert.equal(decision.notificationStatus, "pending");
-  assert.equal(decision.handoffTriggerType, "推荐");
-  assert.equal(turn.ticket?.status, "pending");
-  assert.deepEqual(decision.reply, ["好的宝子"]);
-  assert.equal(turn.ticket.summary, [
-    "【客户关注点】减重咨询",
-    "【已答内容】已确认收到开场资料",
-    "【未解决问题】待人工查看会话记录并提供推荐",
-  ].join("\n"));
+  assert.equal(decision.needHuman, false);
+  assert.equal(decision.notificationStatus, "not_applicable");
+  assert.equal(turn.ticket, null);
+  assert.equal(decision.toolName, "recommendation");
+  assert.deepEqual(decision.toolArgs, ["--tool", "recommendation", "--use-history", "prior_use"]);
+  assert.ok(decision.matchedEvidence.includes("dose_reference.prior_use"));
+  assert.deepEqual(decision.toolResult, {
+    use_history: "prior_use",
+    reply: priorUseRecommendation,
+    reference_source: "dose_reference.prior_use",
+  });
+  assert.deepEqual(decision.reply, ["好的宝子", priorUseRecommendation]);
   const detailResponse = await getConversation(new Request("http://localhost/api/conversations/S-001", {
     headers: { [IDENTITY_HEADER]: agentToken },
   }), { params: Promise.resolve({ id: "S-001" }) });
   assert.equal(detailResponse.status, 200);
   const { conversation } = await detailResponse.json() as { conversation: ConversationDetail };
-  assert.deepEqual(conversation.tickets, [turn.ticket]);
-  assert.equal(conversation.messages.at(-1)?.content, decision.reply[0]);
-  const savedDecision = conversation.decisions.find((item) => item.matchedEvidence.includes("handoff:recommendation"));
-  assert.equal(savedDecision?.needHuman, true);
-  assert.match(savedDecision.boundaryDecision, /转人工（推荐）/);
-
-  for (const [action, expectedTicket, expectedSession] of [
-    ["take_over", "in_progress", "human_serving"],
-    ["resolve", "resolved", "ai_serving"],
-  ] as const) {
-    const res = await updateHandoff(new Request("http://localhost/api/handoff", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", [IDENTITY_HEADER]: agentToken },
-      body: JSON.stringify({ ticketId: turn.ticket.id, action }),
-    }));
-    assert.equal(res.status, 200);
-    const result = await res.json() as { ticket: HandoffTicketRecord; conversation: ConversationDetail };
-    assert.equal(result.ticket.triggerType, "推荐");
-    assert.equal(result.ticket.status, expectedTicket);
-    assert.equal(result.conversation.status, expectedSession);
-    if (action === "take_over") assert.equal((await send("等客服推荐")).mode, "human");
-  }
+  assert.deepEqual(conversation.tickets, []);
+  assert.equal(conversation.messages.at(-1)?.content, priorUseRecommendation);
+  const savedDecision = conversation.decisions.find((item) => item.matchedEvidence.includes("opening_recommendation"));
+  assert.equal(savedDecision?.needHuman, false);
+  assert.equal(savedDecision?.toolResult?.use_history, "prior_use");
+  assert.deepEqual(savedDecision?.toolResult?.openingIntake, {
+    flags: { used: true, productOrVersion: true, dose: true, lastUsed: true },
+    recommendationSent: true,
+  });
+  const repeated = await send(completeAnswer);
+  assert.notEqual(repeated.decision.subIntent, "opening_intake");
+  assert.notEqual(repeated.decision.toolName, "recommendation");
+  assert.equal(repeated.turn.ticket, null);
 });
 
-it("确认打过后只问版本、既往剂量、停用多久，填齐后转人工", async () => {
+it("确认打过后只问版本、既往剂量、停用多久，填齐后查询下一步建议", async () => {
   const first = await send("之前打过一次");
   assert.equal(first.turn.reply?.content, "之前打的什么版本呀");
   assert.equal(first.turn.ticket, null);
@@ -127,10 +122,10 @@ it("确认打过后只问版本、既往剂量、停用多久，填齐后转人�
   const afterDose = await send("5.0");
   assert.equal(afterDose.turn.reply?.content, "停用多久了");
   const complete = await send("上周");
-  assert.equal(complete.turn.ticket?.triggerType, "推荐");
-  assert.deepEqual(complete.decision.reply, ["好的宝子"]);
-  assert.equal(complete.turn.reply?.content, "好的宝子");
-  assert.doesNotMatch(complete.turn.ticket.summary, /孟版|5\.0|上周/);
+  assert.equal(complete.turn.ticket, null);
+  assert.equal(complete.decision.toolName, "recommendation");
+  assert.deepEqual(complete.decision.reply, ["好的宝子", priorUseRecommendation]);
+  assert.equal(complete.turn.reply?.content, priorUseRecommendation);
 });
 
 it("模型识别既往剂量回答，当前剂量咨询中断问卷并静默转个体健康适配", async (t) => {
@@ -168,8 +163,11 @@ it("模型识别既往剂量回答，当前剂量咨询中断问卷并静默转�
 
 it("明确从未打过时依次发送两条开场回复", async () => {
   const complete = await send("没打过");
-  assert.equal(complete.turn.ticket?.triggerType, "推荐");
-  const expected = ["好的宝子", "第一次打替西从2.5剂量开始打"];
+  assert.equal(complete.turn.ticket, null);
+  assert.equal(complete.decision.toolName, "recommendation");
+  assert.deepEqual(complete.decision.toolArgs, ["--tool", "recommendation", "--use-history", "first_use"]);
+  assert.ok(complete.decision.matchedEvidence.includes("dose_reference.first_use"));
+  const expected = ["好的宝子", firstUseRecommendation];
   assert.deepEqual(complete.decision.reply, expected);
   assert.equal(complete.turn.reply?.content, expected[1]);
   const sent = getRepository().getConversation("S-001")?.messages.slice(-2);
@@ -184,7 +182,8 @@ it("先闲聊或咨询购买流程，随后补发开场资料仍进入问答", a
   assert.equal(business.decision.subIntent, "purchase_process");
   const later = await send(`身高：160\n体重：120\n想瘦多少15斤\n有没有打过减肥针：${completeAnswer}\n真实年龄：36`);
   assert.equal(later.decision.subIntent, "opening_intake");
-  assert.equal(later.turn.ticket?.triggerType, "推荐");
+  assert.equal(later.turn.ticket, null);
+  assert.equal(later.decision.toolName, "recommendation");
 });
 
 it("闲聊或填写其他字段时暂停追问，后续明确补答可继续", async () => {
@@ -212,7 +211,7 @@ it("模型读取完整开场对话，接收口语化和跳着回答的资料，�
     ["想起来了，停了三周左右", { lastUsed: true }, null],
     ["刚看了下，最后一次是上个月二号", { lastUsed: true }, null],
     ["之前最高用到七点五，我刚刚说错了", { dose: true }, null],
-    ["我刚翻到包装了，是日版", { productOrVersion: true }, "好的宝子"],
+    ["我刚翻到包装了，是日版", { productOrVersion: true }, priorUseRecommendation],
   ] as const;
   let checkTurn = 0;
   process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
@@ -233,7 +232,8 @@ it("模型读取完整开场对话，接收口语化和跳着回答的资料，�
       const result = await send(message);
       assert.equal(result.decision.subIntent, "opening_intake", message);
       assert.equal(result.turn.reply?.content ?? null, expectedReply, message);
-      assert.equal(result.turn.ticket?.triggerType ?? null, message === turns.at(-1)?.[0] ? "推荐" : null, message);
+      assert.equal(result.turn.ticket, null, message);
+      assert.equal(result.decision.toolName, message === turns.at(-1)?.[0] ? "recommendation" : null, message);
     }
     assert.equal(classifier.mock.callCount(), turns.length);
   } finally {
@@ -269,13 +269,102 @@ it("原版业务问题和人工意图中断开场资料收集", async (t) => {
   }
   const afterBusiness = await send("没打过");
   assert.equal(afterBusiness.decision.subIntent, "opening_intake");
-  assert.equal(afterBusiness.turn.ticket?.triggerType, "推荐");
+  assert.equal(afterBusiness.turn.ticket, null);
+  assert.equal(afterBusiness.decision.toolName, "recommendation");
   getRepository().reset();
   assert.equal((await send("之前打过一次")).turn.reply?.content, "之前打的什么版本呀");
   const human = await send("转人工，有什么副作用？");
   assert.equal(human.decision.silentIntercept, true);
   assert.equal(human.decision.intent, "handoff");
   assert.equal(human.turn.reply, null);
+});
+
+it("连续消息分别入库并交给模型一次判断，只发送一轮回复", async (t) => {
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  const inputs = ["我想先看看", "预算不高", "哪个版本性价比高？"];
+  const classifier = t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { messages } = JSON.parse(String(init?.body));
+    assert.ok(messages[1].content.endsWith(`【客户最新消息】\n${inputs.join("\n")}`));
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      intent: "version", subIntent: "version_recommendation", confidence: 0.95, sentenceType: "question",
+    }) } }] });
+  });
+  try {
+    const results = await Promise.all(inputs.map(send));
+    assert.equal(classifier.mock.callCount(), 1);
+    assert.equal(results[2].decision.subIntent, "version_recommendation");
+    assert.equal(results[2].turn.reply?.content, "性价比首选孟版的");
+    const conversation = getRepository().getConversation("S-001")!;
+    assert.deepEqual(conversation.messages.filter((message) => message.actor === "customer").map((message) => message.content), inputs);
+    assert.deepEqual(conversation.messages.slice(1).filter((message) => message.actor === "ai" && message.contentType === "text").map((message) => message.content), ["性价比首选孟版的"]);
+    assert.equal(conversation.decisions.length, 1);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
+});
+
+it("模型判断期间收到补充，合并重判后只发送更新的答复", async (t) => {
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  const firstQuestion = "推荐哪个版本？";
+  const followUp = "我其实想问哪个性价比高";
+  let notifyModelStarted!: () => void;
+  let releaseFirstCall!: () => void;
+  const modelStarted = new Promise<void>((resolve) => { notifyModelStarted = resolve; });
+  const firstCallHeld = new Promise<void>((resolve) => { releaseFirstCall = resolve; });
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { messages } = JSON.parse(String(init?.body));
+    requests.push(messages[1].content.split("【客户最新消息】\n").at(-1));
+    if (requests.length === 1) {
+      notifyModelStarted();
+      await firstCallHeld;
+    }
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      intent: "version", subIntent: "version_recommendation", confidence: 0.95, sentenceType: "question",
+    }) } }] });
+  });
+  try {
+    const first = send(firstQuestion);
+    await modelStarted;
+    const second = send(followUp);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.ok(getRepository().getConversation("S-001")?.messages.some((message) => message.content === followUp));
+    releaseFirstCall();
+    const [, final] = await Promise.all([first, second]);
+    assert.deepEqual(requests, [firstQuestion, `${firstQuestion}\n${followUp}`]);
+    assert.equal(final.turn.reply?.content, "性价比首选孟版的");
+    const conversation = getRepository().getConversation("S-001")!;
+    assert.deepEqual(conversation.messages.slice(1).filter((message) => message.actor === "ai" && message.contentType === "text").map((message) => message.content), ["性价比首选孟版的"]);
+    assert.equal(conversation.decisions.length, 1);
+  } finally {
+    releaseFirstCall();
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
+});
+
+it("版本和性价比推荐各回复一句固定话术", async (t) => {
+  const generic = await send("推荐哪个版本？");
+  assert.equal(generic.decision.subIntent, "version_recommendation");
+  assert.equal(generic.turn.reply?.content, "追求性价比选孟版，自己条件富裕选原研");
+  assert.equal(generic.turn.ticket, null);
+
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  const classifier = t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ message: { content: JSON.stringify({
+      intent: "version", subIntent: "version_recommendation", toolName: "all_products",
+      confidence: 0.95, sentenceType: "question",
+    }) } }],
+  }));
+  try {
+    const value = await send("哪个版本性价比更高？");
+    assert.equal(value.decision.subIntent, "version_recommendation");
+    assert.equal(value.decision.toolName, null);
+    assert.equal(value.turn.reply?.content, "性价比首选孟版的");
+    assert.equal(value.turn.ticket, null);
+    assert.equal(classifier.mock.callCount(), 1);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
 });
 
 it("模型识别的通用副作用咨询读取知识库，实际不适和个体风险转人工", async (t) => {
@@ -285,7 +374,7 @@ it("模型识别的通用副作用咨询读取知识库，实际不适和个体�
     choices: [{ message: { content: JSON.stringify({ intent: "risk", confidence: 0.95, riskTags }) } }],
   }));
   try {
-    for (const message of ["喝酒", "打了替西能饮酒吗？", "我昨晚喝了一杯酒，还能打吗？"]) {
+    for (const message of ["喝酒", "打了替西能饮酒吗？"]) {
       const decision = await runPresalesSkillOrchestrator({ message });
       assert.equal(decision.handoffTriggerType, "个体健康适配", message);
     }
@@ -306,7 +395,7 @@ it("模型识别的通用副作用咨询读取知识库，实际不适和个体�
     const personal = await runPresalesSkillOrchestrator({ message: "我有病史，这种副作用会更多吗？" });
     assert.equal(personal.needHuman, true);
     assert.deepEqual(personal.reply, []);
-    assert.equal(classifier.mock.callCount(), 7);
+    assert.equal(classifier.mock.callCount(), 6);
   } finally {
     delete process.env.FOUNDATION_MODEL_API_KEY;
   }
@@ -343,8 +432,9 @@ it("效果负面反馈先确认购买来源，别家购买提交人工；单纯�
     const external = await send("别家");
     assert.ok(external.decision.matchedEvidence.includes("policy:effect_feedback:handoff"));
     assert.equal(external.decision.toolResult?.purchaseSource, "other_store");
-    assert.equal(external.decision.silentIntercept, true);
-    assert.equal(external.turn.reply, null);
+    assert.equal(external.decision.silentIntercept, false);
+    assert.deepEqual(external.decision.reply, ["可能买到假货了"]);
+    assert.equal(external.turn.reply?.content, "可能买到假货了");
     assert.equal(external.turn.ticket?.triggerType, "效果反馈");
     assert.match(external.turn.ticket.summary, /我之前打过一次没啥用/);
     assert.match(external.turn.ticket.summary, /其他渠道购买/);
@@ -352,7 +442,7 @@ it("效果负面反馈先确认购买来源，别家购买提交人工；单纯�
     const directExternal = await runPresalesSkillOrchestrator({ message: "在别家买的，打了没效果" });
     assert.equal(directExternal.toolResult?.purchaseSource, "other_store");
     assert.equal(directExternal.handoffTriggerType, "效果反馈");
-    assert.deepEqual(directExternal.reply, []);
+    assert.deepEqual(directExternal.reply, ["可能买到假货了"]);
 
     getRepository().reset();
     const intake = await send("之前打过一次");
@@ -485,8 +575,6 @@ it("version 仍使用原用药问答，其他风险静默转人工", async (t) =
   const mechanismFaq = matchMedicationFaq(mechanism);
   assert.ok(mechanismFaq);
   const course = "一个月算一个疗程吗？";
-  const courseFaq = matchMedicationFaq(course);
-  assert.ok(courseFaq);
   let prediction: Record<string, unknown> = {
     intent: "version",
     toolName: "product",
@@ -521,7 +609,8 @@ it("version 仍使用原用药问答，其他风险静默转人工", async (t) =
     const result = await send(course);
     assert.equal(result.decision.intent, "version");
     assert.equal(result.decision.subIntent, "medication_course");
-    assert.ok(courseFaq.replies.some((reply) => reply === result.turn.reply?.content));
+    assert.equal(result.decision.toolName, "course");
+    assert.match(result.turn.reply?.content ?? "", /四周|一个月/);
     assert.equal(result.turn.ticket, null);
 
     prediction = { intent: "greeting" };
@@ -545,6 +634,160 @@ it("version 仍使用原用药问答，其他风险静默转人工", async (t) =
   const effect = await runPresalesSkillOrchestrator({ message: "一个疗程能瘦多少斤？" });
   assert.ok(effect.matchedEvidence.includes("policy:effect_promise:handoff"));
   assert.deepEqual(effect.reply, []);
+});
+
+it("通用疗程时长查询知识库，模型判未知也能作答", async (t) => {
+  const questions = ["一个疗程是多久", "一个疗程是两个月是吗"];
+  function assertCourse(decision: PresalesDecision) {
+    assert.equal(decision.intent, "version");
+    assert.equal(decision.subIntent, "medication_course");
+    assert.deepEqual(decision.matchedEvidence, ["usage_storage.course_reply_variants"]);
+    assert.equal(decision.needHuman, false);
+    assert.equal(decision.toolName, "course");
+    assert.deepEqual(decision.toolArgs, ["--tool", "course"]);
+    const replies = decision.toolResult?.replies;
+    assert.ok(Array.isArray(replies) && replies.includes(decision.reply[0]));
+    assert.match(decision.reply.join(" "), /四周|一个月/);
+  }
+
+  for (const message of questions) {
+    assertCourse(await runPresalesSkillOrchestrator({ message }));
+  }
+
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  const classifier = t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ message: { content: JSON.stringify({
+      confidence: 0.56, intent: "unknown", sentenceType: "question", subIntent: "general",
+    }) } }],
+  }));
+  try {
+    for (const message of questions) {
+      getRepository().reset();
+      const { decision, turn } = await send(message);
+      assertCourse(decision);
+      assert.equal(turn.ticket, null);
+      assert.equal(turn.reply?.content, decision.reply[0]);
+    }
+    assert.equal(classifier.mock.callCount(), questions.length);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
+});
+
+it("普通售前问题无专用回答时才按知识库生成兜底话术", async (t) => {
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  let generationCalls = 0;
+  let fallbackResult = {
+    answerable: true,
+    evidence: ["日版礼来", "一盒两支"],
+    customer_reply: "日版礼来是两支装在同一盒里",
+  };
+  let classification = {
+    intent: "unknown",
+    subIntent: "general",
+    sentenceType: "question",
+    fallbackEligible: true,
+    toolName: null,
+    confidence: 0.9,
+  };
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { messages } = JSON.parse(String(init?.body));
+    if (messages[0].content === GENERAL_FALLBACK_SYSTEM_PROMPT) {
+      generationCalls += 1;
+      const { knowledge } = JSON.parse(messages[1].content);
+      assert.match(knowledge, /一盒两支/);
+      assert.doesNotMatch(knowledge, /dose_reference|starting_dose_mg|side_effect_reply_variants/);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(fallbackResult) } }] });
+    }
+    assert.match(messages[0].content, /fallbackEligible=true/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(classification) } }] });
+  });
+  try {
+    const supported = await send("日版礼来的两支是在同一盒里吗？");
+    assert.equal(supported.turn.reply?.content, fallbackResult.customer_reply);
+    assert.equal(supported.turn.ticket, null);
+    assert.ok(supported.decision.matchedEvidence.includes("general_presales_fallback"));
+
+    fallbackResult = { ...fallbackResult, evidence: ["可以到店自提"], customer_reply: "可以到店自提" };
+    const unsupported = await runPresalesSkillOrchestrator({ message: "可以到店自提吗？" });
+    assert.equal(unsupported.silentIntercept, true);
+    assert.deepEqual(unsupported.reply, []);
+    assert.equal(generationCalls, 2);
+
+    fallbackResult = { ...fallbackResult, evidence: ["一盒两支"], customer_reply: "一盒里有 3 支" };
+    const unsafeReply = await runPresalesSkillOrchestrator({ message: "包装里面是两支吗？" });
+    assert.equal(unsafeReply.silentIntercept, true);
+    assert.deepEqual(unsafeReply.reply, []);
+
+    const afterSales = await runPresalesSkillOrchestrator({ message: "签收之后怎么退款？" });
+    assert.equal(afterSales.silentIntercept, true);
+    const risk = await runPresalesSkillOrchestrator({ message: "我第一次应该打多少剂量？" });
+    assert.equal(risk.handoffTriggerType, "个体健康适配");
+
+    classification = { ...classification, intent: "version", subIntent: "version_recommendation" };
+    const fixed = await runPresalesSkillOrchestrator({ message: "哪个版本性价比高？" });
+    assert.deepEqual(fixed.reply, ["性价比首选孟版的"]);
+    assert.equal(generationCalls, 3);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
+});
+
+it("外部渠道猜测、注射痛感与闲聊可走真人顺着接话，仍拦截编造数字", async (t) => {
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  let classification = {
+    intent: "unknown",
+    subIntent: "general",
+    sentenceType: "question",
+    fallbackEligible: true,
+    toolName: null,
+    confidence: 0.9,
+  };
+  let fallbackResult = {
+    answerable: true,
+    reply_mode: "empathy_echo",
+    evidence: [] as string[],
+    customer_reply: "有可能的，不同代购中间环节确实容易加价",
+  };
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { messages } = JSON.parse(String(init?.body));
+    if (messages[0].content === GENERAL_FALLBACK_SYSTEM_PROMPT) {
+      return Response.json({ choices: [{ message: { content: JSON.stringify(fallbackResult) } }] });
+    }
+    assert.match(messages[0].content, /打针疼不疼/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify(classification) } }] });
+  });
+  try {
+    const externalDoubt = await runPresalesSkillOrchestrator({ message: "我之前买的那贵点的是不是代购在中间的差价" });
+    assert.deepEqual(externalDoubt.reply, ["有可能的，不同代购中间环节确实容易加价"]);
+    assert.equal(externalDoubt.needHuman, false);
+    assert.ok(externalDoubt.matchedEvidence.includes("general_presales_empathy"));
+
+    classification = { ...classification, sentenceType: "non_question" };
+    fallbackResult = {
+      answerable: true,
+      reply_mode: "empathy_echo",
+      evidence: [],
+      customer_reply: "每个人痛感不太一样，自己顺手不疼挺好的",
+    };
+    const chitchat = await runPresalesSkillOrchestrator({ message: "我自己打不痛" });
+    assert.deepEqual(chitchat.reply, ["每个人痛感不太一样，自己顺手不疼挺好的"]);
+    assert.equal(chitchat.needHuman, false);
+    assert.ok(chitchat.matchedEvidence.includes("general_presales_empathy"));
+
+    classification = { ...classification, sentenceType: "question" };
+    fallbackResult = {
+      answerable: true,
+      reply_mode: "empathy_echo",
+      evidence: [],
+      customer_reply: "中间大概要贵 100 块",
+    };
+    const fabricatedNumber = await runPresalesSkillOrchestrator({ message: "代购一般贵多少？" });
+    assert.equal(fabricatedNumber.silentIntercept, true);
+    assert.deepEqual(fabricatedNumber.reply, []);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
 });
 
 it("付款意图直接生成付款承接工单，跳过自动回复和发图", async (t) => {
@@ -608,6 +851,53 @@ it("明确要买与咨询购买流程分开，购买意向静默交人工", asyn
   }
 });
 
+it("起购数量和运费咨询读取知识库，在开场追问期间也直接回答", async () => {
+  await send("之前打过一次");
+
+  const order = await send("几针起卖？");
+  assert.equal(order.decision.subIntent, "minimum_order");
+  assert.equal(order.decision.toolName, "fulfillment");
+  assert.match(order.decision.reply.join(""), /孟版和珠峰可以一针起卖.*日版礼来按整盒两针出售.*两针及以上包邮/);
+  assert.equal(order.turn.ticket, null);
+
+  for (const message of ["可以只买一针吗？", "日版能单卖吗？"]) {
+    const { decision, turn } = await send(message);
+    assert.equal(decision.subIntent, "minimum_order", message);
+    assert.match(decision.boundaryDecision, /与上次 AI 回复相同/);
+    assert.equal(turn.reply, null, message);
+    assert.equal(turn.ticket, null, message);
+  }
+
+  const { decision, turn } = await send("买两针包邮吗？");
+  assert.equal(decision.subIntent, "freight");
+  assert.equal(decision.toolName, "fulfillment");
+  assert.match(turn.reply?.content ?? "", /两针及以上包邮.*单针顺丰冷链到付约 20 元/);
+  const single = await send("一针邮费多少？");
+  assert.equal(single.decision.subIntent, "freight");
+  assert.match(single.decision.boundaryDecision, /与上次 AI 回复相同/);
+  const intake = await send("之前打的是日版");
+  assert.equal(intake.decision.subIntent, "opening_intake");
+  assert.equal(intake.turn.reply?.content, "之前打到什么剂量了");
+});
+
+it("模型识别出起购问题时强制读取履约工具", async (t) => {
+  process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ message: { content: JSON.stringify({
+      intent: "fulfillment_payment", subIntent: "minimum_order", toolName: null,
+      sentenceType: "question", confidence: 0.95,
+    }) } }],
+  }));
+  try {
+    const { decision, turn } = await send("你们的最低购买数量是多少？");
+    assert.equal(decision.toolName, "fulfillment");
+    assert.match(decision.reply.join(""), /一针起卖.*两针及以上包邮/);
+    assert.equal(turn.ticket, null);
+  } finally {
+    delete process.env.FOUNDATION_MODEL_API_KEY;
+  }
+});
+
 it("单独询问怎么买走购买咨询，不建工单或发送收款码", async (t) => {
   process.env.FOUNDATION_MODEL_API_KEY = "local-mock-key";
   const classifier = t.mock.method(globalThis, "fetch", async () => Response.json({
@@ -649,12 +939,13 @@ it("区分一般个体适配、明确禁用和没有具体标签的风险", asyn
     assert.equal(turn.reply, null, message);
   }
 
-  for (const message of ["怀孕了还能打吗？", "确诊MEN2，还能打吗？"]) {
+  for (const message of ["我怀孕了可以打吗", "我在哺乳期可以打吗", "确诊MEN2，还能打吗？", "我昨晚喝了一杯酒，还能打吗？"]) {
     getRepository().reset();
     const restricted = await send(message);
     assert.equal(restricted.turn.ticket?.triggerType, "敏感功效", message);
     assert.match(restricted.decision.boundaryDecision, /personal_use=do_not_use/, message);
-    assert.equal(restricted.turn.reply, null, message);
+    assert.equal(restricted.decision.silentIntercept, false, message);
+    assert.ok(["不可以打", "不建议使用呢", "不可以哦"].includes(restricted.turn.reply?.content ?? ""), message);
   }
 
   getRepository().reset();

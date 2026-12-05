@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { composeRiskReply, isPersonalDoseQuestion, matchPersonalUseRestriction, runRiskPolicy, type RiskSemanticTags } from "../src/server/riskPolicy";
 
-const KB_FACTS = {
-  effectPromise: "每个人的情况不一样，没办法承诺具体能瘦多少或多久见效，效果因人而异，具体以产品说明和个人使用情况为准哦。",
-};
+const KB_FACTS = {};
 
 function tags(overrides: Partial<RiskSemanticTags> = {}): RiskSemanticTags {
   return {
@@ -22,12 +20,14 @@ function tags(overrides: Partial<RiskSemanticTags> = {}): RiskSemanticTags {
 }
 
 describe("riskPolicy：效果承诺 vs 效果负面反馈", () => {
-  it("咨询效果承诺（无负反馈）→ KB 口径直答，不转人工", () => {
-    const result = runRiskPolicy(tags({ asks_effect_promise: true }), KB_FACTS);
-    assert.equal(result.needsHandoff, false);
-    const effectPolicy = result.policies.find((p) => p.aspect === "effect_promise");
-    assert.equal(effectPolicy?.action, "answer_from_kb");
-    assert.match(composeRiskReply(result), /每个人的情况不一样/);
+  it("询问效果保证或见效时间时静默转人工", () => {
+    for (const facts of [KB_FACTS, { effectReply: null }]) {
+      const result = runRiskPolicy(tags({ asks_effect_promise: true }), facts);
+      assert.equal(result.needsHandoff, true);
+      assert.equal(result.silentIntercept, true);
+      assert.equal(result.policies.find((p) => p.aspect === "effect_promise")?.action, "handoff");
+      assert.equal(composeRiskReply(result), "");
+    }
   });
 
   it("效果负面反馈（用了/买了没效果）→ effect_feedback 转人工，不甩效果因人而异口径", () => {
@@ -50,6 +50,15 @@ describe("riskPolicy：效果承诺 vs 效果负面反馈", () => {
     assert.equal(result.policies[0].aspect, "effect_feedback");
     assert.match(composeRiskReply(result), /很抱歉给您带来了不好的体验/);
     assert.match(composeRiskReply(result), /稍等哦～$/);
+  });
+
+  it("确认在其他渠道购买时发送一句固定话术并转人工", () => {
+    for (const facts of [KB_FACTS, { ...KB_FACTS, effectReply: null }]) {
+      const result = runRiskPolicy(tags({ is_negative_feedback: true }), facts, null, "other_store");
+      assert.equal(result.needsHandoff, true);
+      assert.equal(result.silentIntercept, false);
+      assert.equal(composeRiskReply(result), "可能买到假货了");
+    }
   });
 
   it("副作用与其他风险并存时，本轮静默转人工", () => {
@@ -83,10 +92,12 @@ describe("riskPolicy：个体健康适配", () => {
     const restriction = matchPersonalUseRestriction("我有甲状腺髓样癌家族史能打吗？");
     assert.equal(restriction, "do_not_use");
     assert.equal(matchPersonalUseRestriction("我怀孕三个月，也想用这个减重"), "do_not_use");
-    const result = runRiskPolicy(tags({ asks_personal_suitability: true }), KB_FACTS, restriction);
-    assert.equal(result.needsHandoff, true);
-    assert.equal(result.silentIntercept, false);
-    assert.ok(["不可以打", "不建议使用呢", "不可以哦"].includes(composeRiskReply(result)));
+    for (const facts of [KB_FACTS, { ...KB_FACTS, effectReply: null }]) {
+      const result = runRiskPolicy(tags({ asks_personal_suitability: true }), facts, restriction);
+      assert.equal(result.needsHandoff, true);
+      assert.equal(result.silentIntercept, false);
+      assert.ok(["不可以打", "不建议使用呢", "不可以哦"].includes(composeRiskReply(result)));
+    }
   });
 
   it("各禁用项统一识别省略主语的确切陈述和用药语境", () => {
@@ -145,6 +156,15 @@ describe("riskPolicy：个体健康适配", () => {
     }
     for (const message of ["我肾功能正常，能用吗？", "我有甲减吗？"]) {
       assert.equal(matchPersonalUseRestriction(message), null, message);
+    }
+  });
+
+  it("明确饮酒后询问能否用药时走拒绝规则", () => {
+    for (const message of ["我昨晚喝了一杯酒，还能打吗？", "刚喝了啤酒能打吗？", "饮酒后还能打吗？"]) {
+      assert.equal(matchPersonalUseRestriction(message), "do_not_use", message);
+    }
+    for (const message of ["我没喝酒，可以打吗？", "如果喝了酒还能打吗？", "以前喝过酒，可以打吗？", "打了替西能饮酒吗？", "昨晚喝了酒"]) {
+      assert.notEqual(matchPersonalUseRestriction(message), "do_not_use", message);
     }
   });
 });

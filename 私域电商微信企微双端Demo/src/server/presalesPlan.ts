@@ -1,4 +1,4 @@
-import { getFoundationModelConfig, isFoundationModelConfigured } from "./foundationModelConfig";
+import { getFoundationModelConfig, isFoundationModelConfigured, MODEL_REQUEST_TIMEOUT_MS } from "./foundationModelConfig";
 import {
   buildStateContext,
   OrderReplyPlan,
@@ -35,6 +35,7 @@ async function callModelJson(
   const response = await fetch(`${config.baseUrl}${config.chatCompletionsPath}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
+    signal: AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS),
     body: JSON.stringify({
       model: config.model,
       temperature,

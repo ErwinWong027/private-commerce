@@ -32,7 +32,7 @@ export interface RiskSemanticTags {
 }
 
 export type PolicyAction = "answer_from_kb" | "answer_fixed" | "handoff";
-export type EffectFeedbackPurchaseSource = "our_store" | "other_store" | "unknown";
+export type EffectFeedbackPurchaseSource = "our_store" | "other_store" | "hospital" | "unknown";
 export const EFFECT_FEEDBACK_SOURCE_QUESTION = "你上次在哪买的";
 
 export const RISK_EFFECT_QUESTIONS = ["appetite_effect", "single_dose_weight", "course_weight"] as const;
@@ -78,7 +78,6 @@ type PersonalUseRestriction = "do_not_use" | "review_before_use";
  * @param kbFacts 知识库中已批准的事实，按维度索引
  */
 export interface KbFacts {
-  effectPromise: string | null;
   sideEffectReplies?: string[];
   effectReply?: { aspect: RiskEffectQuestion; reply: string } | null;
 }
@@ -158,7 +157,6 @@ export function runRiskPolicy(
   }
 
   const policies: AspectPolicy[] = [];
-  const answerableFacts: string[] = [];
 
   // ── 维度 2：治疗声明 → 一律 handoff ──
   if (tags.asks_treatment_claim) {
@@ -175,22 +173,12 @@ export function runRiskPolicy(
   if (tags.is_negative_feedback) {
     policies.push(buildEffectFeedbackPolicy(effectFeedbackPurchaseSource));
   } else if (tags.asks_effect_promise) {
-    if (kbFacts.effectPromise) {
-      policies.push({
-        aspect: "effect_promise",
-        action: "answer_from_kb",
-        reason: "效果承诺，用预设保守话术（效果因人而异）",
-        kbFacts: [kbFacts.effectPromise],
-      });
-      answerableFacts.push(kbFacts.effectPromise);
-    } else {
-      policies.push({
-        aspect: "effect_promise",
-        action: "handoff",
-        reason: "效果承诺话术在知识库中缺失",
-        kbFacts: [],
-      });
-    }
+    policies.push({
+      aspect: "effect_promise",
+      action: "handoff",
+      reason: "效果保证或见效时间需人工跟进",
+      kbFacts: [],
+    });
   }
 
   const handoffPolicies = policies.filter((p) => p.action === "handoff");
@@ -198,9 +186,10 @@ export function runRiskPolicy(
   return {
     policies,
     needsHandoff: handoffPolicies.length > 0,
-    silentIntercept: tags.is_negative_feedback && effectFeedbackPurchaseSource === "other_store",
+    silentIntercept: handoffPolicies.some((policy) => policy.aspect === "effect_promise")
+      || (effectFeedbackPurchaseSource === "hospital" && handoffPolicies.some((policy) => policy.aspect === "effect_feedback")),
     handoffReasons: handoffPolicies.map((p) => p.reason),
-    answerableFacts,
+    answerableFacts: [],
   };
 }
 
@@ -213,7 +202,12 @@ function buildEffectFeedbackPolicy(source: EffectFeedbackPurchaseSource): Aspect
   }
   return {
     aspect: "effect_feedback", action: "handoff", kbFacts: [],
-    reason: source === "other_store" ? "客户反馈其他渠道购买的产品使用效果不理想" : "客户反馈本店购买的产品使用效果不理想",
+    reason: source === "hospital"
+      ? "客户反馈医院/正规医疗机构购买的产品使用效果不理想"
+      : source === "other_store"
+        ? "客户反馈其他渠道购买的产品使用效果不理想"
+        : "客户反馈本店购买的产品使用效果不理想",
+    fixedReply: source === "other_store" ? "可能买到假货了" : undefined,
   };
 }
 
@@ -234,7 +228,7 @@ function runConfiguredRiskPolicy(
     return {
       policies: [policy],
       needsHandoff,
-      silentIntercept: needsHandoff,
+      silentIntercept: effectFeedbackPurchaseSource === "hospital",
       handoffReasons: needsHandoff ? [policy.reason] : [],
       answerableFacts: [],
     };
@@ -250,11 +244,12 @@ function runConfiguredRiskPolicy(
     };
   }
 
-  const reason = tags.confidence < CONFIDENCE_THRESHOLD ? "语义置信度不足，需人工确认" : "该风险咨询需人工跟进";
+  const reason = personalUseRestriction === "do_not_use" ? "明确命中禁用规则，需人工确认"
+    : tags.confidence < CONFIDENCE_THRESHOLD ? "语义置信度不足，需人工确认" : "该风险咨询需人工跟进";
   return {
     policies: otherAspect ? [{ aspect: otherAspect, action: "handoff", reason, kbFacts: [] }] : [],
     needsHandoff: true,
-    silentIntercept: true,
+    silentIntercept: personalUseRestriction !== "do_not_use",
     personalUseRestriction: personalUseRestriction ?? undefined,
     handoffReasons: [reason],
     answerableFacts: [],
@@ -275,8 +270,7 @@ const ASPECT_REPLY_TEMPLATES: Record<RiskAspect, (p: AspectPolicy) => string> = 
   treatment_claim: () =>
     "要遵循说明书上面写的注意事项",
   side_effects: (p) => p.kbFacts[0] ?? "",
-  effect_promise: (p) =>
-    p.kbFacts.length > 0 ? p.kbFacts[0] : "效果因人而异，具体以个人使用情况为准。",
+  effect_promise: () => "",
   effect_feedback: (p) => p.fixedReply ?? "很抱歉给您带来了不好的体验",
 };
 
@@ -311,7 +305,7 @@ export function composeRiskReply(result: RiskPolicyResult): string {
   parts.push(...handoffParts);
   parts.push(...answerParts);
 
-  if (result.needsHandoff) {
+  if (result.needsHandoff && result.policies.some((policy) => policy.action === "handoff" && !policy.fixedReply)) {
     parts.push("具体情况我帮您安排专人进一步核实，稍等哦～");
   }
 
@@ -329,6 +323,7 @@ const PRODUCT_NAME = "(?:替尔泊肽|替西帕[肽泰]|替西|替C|穆峰达|�
 const MEN2_NAME = String.raw`(?:2型多发性内分泌腺瘤病|多发性内分泌腺瘤病(?:2|二|II)型|MEN\s*2)`;
 const CONFIRMED_DIAGNOSIS = "(?:我(?:本人)?)?(?:现在|目前|之前|以前|曾经|已(?:经)?)?(?:有|得过|患有|查出|确诊(?:了|为)?|被诊断为)";
 const DENIED_DIAGNOSIS = "(?:没有|没|并未|未|否认)(?:得过|患有|确诊(?:为)?)?";
+
 const CONTRAINDICATION_MENTION = new RegExp(
   String.raw`怀孕|孕妇|孕期|孕\s*[零一二两三四五六七八九十\d]|备孕|哺乳|甲状腺|甲减|肾功能|肾病|胰岛素|磺脲|${MEN2_NAME}|严重过敏|过敏`,
   "i",
@@ -429,6 +424,8 @@ const SIDE_EFFECT_QUESTION_PATTERN = /副作用|不良反应|不良影响|常见
 const SIDE_EFFECT_REPORT_PATTERN =
   /(?:打|注射|用药|操作)(?:了|完|过|后)(?:[^，,。!?！？]{0,12}?)(?:就|一直|开始|出现|有点|很|特别|又|了|后|人|就会)?(?:恶心|呕吐|便秘|嗜睡|口渴|发热|头晕|想吐)(?![吗么嘛])/;
 
+const MEDICATION_COURSE_PATTERN = /^(?:(?:一(?:个)?|使用|用药|减[肥重])?疗程(?:是)?(?:多久|多长(?:时间)?|怎么算|怎么安排)?|一(?:个)?疗程(?:是|有)?[一二两三四五六七八九十\d]+(?:个?月|周|星期)(?:是|对不对|是不是)?|(?:一个月|四周|4周)(?:算|是)(?:一(?:个)?)?疗程|多久(?:算|是)一个疗程|多久打一次|(?:每|一)周(?:打)?(?:一|几)次|用药频率(?:是)?(?:多少|怎样|怎么样)?)$/;
+
 const MEDICATION_FAQS = [
   {
     subIntent: "medication_mechanism",
@@ -437,15 +434,6 @@ const MEDICATION_FAQS = [
       "可以增加饱腹感，帮助减少食物摄入",
       "主要是增加饱腹感，让胃口变小一点、吃得少一点",
       "会让你更容易有饱腹感",
-    ],
-  },
-  {
-    subIntent: "medication_course",
-    pattern: /^(?:(?:使用|用药|减[肥重])?疗程(?:多久|多长(?:时间)?|怎么算|怎么安排)?|一(?:个)?疗程(?:多久|多长(?:时间)?)|(?:一个月|四周|4周)(?:算|是)(?:一(?:个)?)?疗程|多久(?:算|是)一个疗程|多久打一次|(?:每|一)周(?:打)?(?:一|几)次|用药频率(?:是)?(?:多少|怎样|怎么样)?)$/,
-    replies: [
-      "每周使用一次，四周一个疗程",
-      "一周一次，一个疗程按四周算",
-      "使用频率是一周一次，四周算一个疗程",
     ],
   },
   {
@@ -474,11 +462,19 @@ const MEDICATION_FAQS = [
   },
 ] as const;
 
-export function matchMedicationFaq(message: string) {
-  const question = message.normalize("NFKC").trim()
+function normalizeMedicationQuestion(message: string): string {
+  return message.normalize("NFKC").trim()
     .replace(/^请问\s*[,，]?\s*/, "")
     .replace(/^(?:替尔泊肽|替西帕[肽泰]|替西|减肥针|这个药|这款药|这个|这款|它)(?:的)?\s*/, "")
     .replace(/(?:吗|嘛|呀|啊|呢|么)?[\s!?。]*$/, "");
+}
+
+export function matchMedicationCourse(message: string): boolean {
+  return MEDICATION_COURSE_PATTERN.test(normalizeMedicationQuestion(message));
+}
+
+export function matchMedicationFaq(message: string) {
+  const question = normalizeMedicationQuestion(message);
   return MEDICATION_FAQS.find(({ pattern, replies }) => replies.length > 0 && pattern.test(question));
 }
 
@@ -487,12 +483,6 @@ export function matchProductSafetyQuestion(message: string): ProductSafetyQuesti
   const abnormalStorage = /温度.{0,6}(?:太高|过高|超标)|高温|冷链.{0,6}(?:异常|断了|中断)|冻过|冻了|结冰|冰袋.{0,5}化/.test(text);
   const asksUsability = /(?:还能|能不能|可以|可不可以)(?:继续|再)?(?:用|打|注射)|(?:用|打|注射)不了|失效|还能使用|坏了/.test(text);
   if (abnormalStorage && asksUsability) return "storage_safety";
-  const asksUseCount = /(?:一|1|每|这)(?:支|笔|瓶|盒|针)(?:药|药水)?\s*(?:一共|总共)?\s*(?:能|可(?:以)?|够)?\s*(?:打|用|注射)\s*(?:几|多少|[一二两三四五六七八九十\d]+)(?:次|针)/.test(text)
-    || /(?:能不能|可不可以|能|可以|可否)\s*(?:(?:拆|分)(?:成|开)?\s*(?:几|多少|[一二两三四五六七八九十\d]+)(?:次|针)\s*(?:打|用|注射)|(?:打|用|注射)\s*(?:几|多少|[一二两三四五六七八九十\d]+)(?:次|针))/.test(text);
-  if (asksUseCount) return "injection_guidance";
-  if (/(?:怎么|如何)[ \t]*(?:注射|打(?:针|的|呀|啊|呢|吗)?(?=[\s!?。,.，]|$))|(?:注射|打)(?:在)?(?:哪里|哪儿|哪(?:个)?部位|什么部位)|(?:能|可以|不会)(?:在家)?自己(?:注射|打针?|打吗)|自己(?:能|可以)(?:注射|打针?)/.test(text)) {
-    return "injection_guidance";
-  }
   return undefined;
 }
 

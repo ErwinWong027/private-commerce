@@ -206,7 +206,7 @@ export function normalizeReplySegments(reply: string | string[]): string[] {
   const segments = Array.isArray(reply)
     ? reply
     : reply.split(/[\n。！？!?；;]+/g);
-  return segments.map((item) => item.trim()).filter(Boolean);
+  return segments.map((item) => item.replace(/您/g, "你").trim()).filter(Boolean);
 }
 
 export function joinReplySegments(reply: string[] | string): string {

@@ -1,4 +1,6 @@
 export type FoundationModelProvider = "google" | "openai" | "deepseek" | "moonshot";
+export const MODEL_REQUEST_TIMEOUT_MS = 15_000;
+
 export interface FoundationModelConfig {
   provider: FoundationModelProvider; displayName: string; apiKey: string; model: string;
   baseUrl: string; chatCompletionsPath: string; systemPrompt: string; maxTokens: number;

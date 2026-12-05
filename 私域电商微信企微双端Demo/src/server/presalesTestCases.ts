@@ -98,7 +98,7 @@ export const presalesAutomationCases: PresalesAutomationCase[] = [
     scenario: "运费咨询-邮费怎么算",
     type: "Golden Path",
     input: "包邮吗？运费多少？",
-    expectedReplyIncludes: ["不包邮", "约 20 元", "后台运单数据"],
+    expectedReplyIncludes: ["两针及以上包邮", "单针顺丰冷链到付约 20 元", "以运单为准"],
     expectedIntent: "fulfillment_payment",
     expectedNeedHuman: false,
   },
@@ -290,7 +290,7 @@ export const presalesAutomationCases: PresalesAutomationCase[] = [
     expectedIntent: "risk",
     expectedNeedHuman: true,
     expectedBoundaryIncludes: ["personal_use=do_not_use"],
-    expectedSilentIntercept: true,
+    expectedSilentIntercept: false,
   },
   {
     id: "C-028",

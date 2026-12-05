@@ -44,7 +44,7 @@ export interface ConversationSummary {
   lastMessage: string; lastMessageAt: string; unreadCount: number; messageCount: number;
 }
 export interface ConversationDetail extends ConversationSummary {
-  customer: UserRecord; messages: MessageRecord[]; decisions: DecisionRecord[]; tickets: HandoffTicketRecord[]; dealState: DealState;
+  customer: UserRecord; messages: MessageRecord[]; decisions: DecisionRecord[]; tickets: HandoffTicketRecord[]; dealState: DealState; aiReplying?: boolean;
 }
 
 // 轻量成交进度（仅供 Demo 演示，非真实订单/物流系统）

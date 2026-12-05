@@ -101,12 +101,14 @@ fulfillment_payment:
   ship_time: "48 小时内发出"
   shipping_carrier: "发顺丰快递"
   delivery_time: "揽收后 2-3 天送达"
+  minimum_order: ""                 # 起购数量和整套销售口径，可留空
   freight: "满 99 包邮，不满收 10 元运费"
   screenshot_handoff: "收到付款截图后转人工核对订单要素，不确认收款成功"
 
 # 使用与保存（reference）——高频事实问答
 usage_storage:
   usage: "开箱即用，按说明书操作"
+  course_reply_variants: []          # 通用疗程时长和频率的固定答复，未配置时转人工
   storage_unopened: "常温干燥存放"
   storage_opened: "避免潮湿"
   side_effects: ""

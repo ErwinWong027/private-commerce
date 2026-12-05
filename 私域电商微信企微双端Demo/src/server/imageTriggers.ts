@@ -19,7 +19,9 @@ export function selectTriggeredImageAsset({ intent, subIntent, message = "", sen
   }
   if (!PREPAYMENT_STAGES.includes(stage)) return null;
   const asksForSpecifications = /规格|型号|剂量|多少毫克|几毫克|一盒几支|包装|版本|哪一款|怎么选/i.test(message);
-  if ((intent === "pricing" || (intent === "version" && asksForSpecifications)) && !sentMediaPaths.includes(QUOTE_SHEET_ASSET)) {
+  if ((intent === "pricing" || (intent === "version" && asksForSpecifications)
+    || (intent === "fulfillment_payment" && subIntent === "purchase_process"))
+    && !sentMediaPaths.includes(QUOTE_SHEET_ASSET)) {
     return QUOTE_SHEET_ASSET;
   }
   return null;

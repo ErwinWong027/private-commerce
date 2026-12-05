@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireIdentity, UnauthorizedError } from "@/server/identity";
+import { isAiReplying } from "@/server/conversationService";
 import { getRepository } from "@/server/repository";
 import type { ConversationDetail } from "@/types";
 
@@ -22,11 +23,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const { id } = await context.params;
     const conversation = getRepository().getConversation(id, identity.role);
     if (!conversation) return NextResponse.json({ error: "会话不存在" }, { status: 404 });
+    const conversationWithStatus: ConversationDetail = { ...conversation, aiReplying: isAiReplying(id) };
     if (identity.role === "customer") {
       if (conversation.customerId !== identity.userId) return NextResponse.json({ error: "无权访问该会话" }, { status: 403 });
-      return NextResponse.json({ conversation: forCustomer(conversation) });
+      return NextResponse.json({ conversation: forCustomer(conversationWithStatus) });
     }
-    return NextResponse.json({ conversation });
+    return NextResponse.json({ conversation: conversationWithStatus });
   } catch (error) {
     if (error instanceof UnauthorizedError) return NextResponse.json({ error: error.message }, { status: 401 });
     return NextResponse.json({ error: "会话读取失败" }, { status: 500 });
