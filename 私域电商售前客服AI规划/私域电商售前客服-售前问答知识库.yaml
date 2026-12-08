@@ -21,7 +21,7 @@ identity_reply: "我是您的专属客服，专注替西帕肽正品渠道，规
 chitchat_non_question_reply: "在的哦～有想了解的版本、价格、活动或发货问题，随时滴滴我～"
 
 # 成分同义词归一口径（真实会话）
-synonyms_note: "替C = 替尔 = 替尔泊肽（替西帕肽 Tirzepatide）是同一成分的不同叫法；本店在售日版礼来、孟版杰西卡、珠峰三个版本。"
+synonyms_note: "替西、替C、替尔、替尔泊肽（替西帕肽）是同一成分；替西有很多版，杰西卡就是孟版替西，本店在售日版礼来、孟版杰西卡、珠峰三个版本。"
 
 # 意图路由配置（详见 references/intent_routing.md）
 routing:
@@ -63,7 +63,7 @@ product_versions:
     product_form: "仿制针剂"
     usage_desc: "一针一次，管一个星期"
     storage_desc: "未开封 2-8°C 冷藏、禁止冷冻；已开封 <30°C 常温可存 21 天"
-    compare_note: "仿制针剂，性价比较高，反应比日版大一些，效果和日版差不多"
+    compare_note: "仿制针剂，性价比高，推荐打孟版性价比高，反应比日版大一些，效果和日版差不多"
     integral_only: false
     doses: ["2.5", "5.0", "7.5", "10", "12.5", "15"]
   - id: v_zhu
@@ -81,19 +81,19 @@ product_versions:
 # 孟版 6 档 / 日版 6 档（含 1 档缺货）/ 珠峰 4 档
 sku_prices:
   # 孟版杰西卡（一盒一支）
-  - {version: 孟版杰西卡, dose: "2.5",  list_price: 230,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  - {version: 孟版杰西卡, dose: "5.0",  list_price: 270,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  - {version: 孟版杰西卡, dose: "7.5",  list_price: 300,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  - {version: 孟版杰西卡, dose: "10",   list_price: 340,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  - {version: 孟版杰西卡, dose: "12.5", list_price: 370,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  - {version: 孟版杰西卡, dose: "15",   list_price: 400,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
-  # 日版礼来（一盒两支）——价格已统一为498；15 缺货
-  - {version: 日版礼来,   dose: "2.5",  list_price: 498,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
-  - {version: 日版礼来,   dose: "5.0",  list_price: 698,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
-  - {version: 日版礼来,   dose: "7.5",  list_price: 998,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
-  - {version: 日版礼来,   dose: "10",   list_price: 1190, session_price: null, conflict: false, stock: in_stock,     unit: 盒}
-  - {version: 日版礼来,   dose: "12.5", list_price: 1590, session_price: null, conflict: false, stock: in_stock,     unit: 盒}
-  - {version: 日版礼来,   dose: "15",   list_price: null, session_price: null, conflict: false, stock: out_of_stock, unit: 盒}
+  - {version: 孟版杰西卡, dose: "2.5",  list_price: 248,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  - {version: 孟版杰西卡, dose: "5.0",  list_price: 288,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  - {version: 孟版杰西卡, dose: "7.5",  list_price: 318,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  - {version: 孟版杰西卡, dose: "10",   list_price: 358,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  - {version: 孟版杰西卡, dose: "12.5", list_price: 388,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  - {version: 孟版杰西卡, dose: "15",   list_price: 418,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
+  # 日版礼来（一盒两支）
+  - {version: 日版礼来,   dose: "2.5",  list_price: 578,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
+  - {version: 日版礼来,   dose: "5.0",  list_price: 848,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
+  - {version: 日版礼来,   dose: "7.5",  list_price: 1078,  session_price: null, conflict: false, stock: in_stock,     unit: 盒}
+  - {version: 日版礼来,   dose: "10",   list_price: 1270, session_price: null, conflict: false, stock: in_stock,     unit: 盒}
+  - {version: 日版礼来,   dose: "12.5", list_price: 1670, session_price: null, conflict: false, stock: in_stock,     unit: 盒}
+  - {version: 日版礼来,   dose: "15",   list_price: 1870, session_price: null, conflict: false, stock: in_stock,     unit: 盒}
   # 珠峰（一盒一支，仅 4 档）
   - {version: 珠峰,       dose: "2.5",  list_price: 240,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
   - {version: 珠峰,       dose: "5.0",  list_price: 300,  session_price: null, conflict: false, stock: in_stock,     unit: 支}
@@ -150,12 +150,12 @@ fulfillment_payment:
   payment_methods: ["微信转账", "支付宝转账"]
   payment_unavailable: "暂不支持货到付款"
   purchase_flow: "选好版本和剂量后转账付款，发收货地址，48小时内顺丰特快冷链发货并提供快递单号"
-  shipping_origin: "一般深圳"
+  shipping_origin: "深圳、中山两个仓库"
   ship_time: "48小时内发货"
   shipping_carrier: "顺丰特快，冷链发货"
   delivery_time: "顺丰特快冷链发货，揽收后 1-3 天到"
   minimum_order: "孟版和珠峰可以一针起卖，日版礼来按整盒两针出售"
-  freight: "两针及以上包邮，单针顺丰冷链到付约 20 元"
+  freight: "两支及以上包邮，单支顺丰运费 25 元"
   screenshot_handoff: "收到付款截图后帮您核对订单信息，不确认收款成功"
 
 # 使用与保存（高频事实问答）
@@ -166,8 +166,9 @@ usage_storage:
     - "一周一次，一个疗程按四周算"
     - "四周算一个疗程"
     - "一个月为一个疗程"
-  storage_unopened: "未开封 2-8°C 冷藏，禁止冷冻，放冰箱可以放两年"
-  storage_opened: "已开封 <30°C 常温可存 21 天；无冰箱时可用泡沫冰袋冷藏箱"
+    - "一个疗程是四针"
+  storage_unopened: "暂时不打放冰箱保鲜层（2-8°C冷藏），禁止冷冻，放冰箱可以放两年；打之前提前半小时拿出来回温"
+  storage_opened: "已开封 <30°C 常温可存 21 天；无冰箱时可以买个小保温箱或用泡沫冰袋冷藏箱"
   side_effects: "饱腹感、恶心、嗜睡、口渴、便秘、呕吐，部分人发热"
   # 通用副作用问答随机话术。使用单行 JSON 数组，便于客服程序读取。
   side_effect_reply_variants: ["部分人可能会有些副作用，但是都是能适应的那种", "正常都没什么太大副作用的，部分人可能会有点恶心想吐，都不会很严重", "正常都没什么太大副作用的，部分人可能会有点恶心想吐，都不会很严重，喝点电解质水就能缓解"]
@@ -188,6 +189,11 @@ general_faq:
   discreet_shipping: "可以保密发货，快递外箱不标注商品信息"
   why_cheaper: "没有中间商"
   meng_vs_jp_effect: "孟版反应大一些，效果和日版差不多，日版好一点"
+  diet_control: "要的，正常是吃不下，多吃高蛋白的就行"
+  no_fridge_storage: "可以买个小保温箱"
+  fridge_warmup: "放冰箱保鲜层就好，不要放冷冻，打之前提前半小时拿出来回温"
+  tixi_jessica_relation: "替西有很多版，杰西卡就是孟版替西"
+  freight_expensive: "发顺丰特快，顺丰收费贵一点，买两支包邮"
 
 # 开场收集完成后的下一步建议
 opening_recommendation:

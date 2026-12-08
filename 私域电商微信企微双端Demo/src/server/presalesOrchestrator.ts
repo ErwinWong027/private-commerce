@@ -143,6 +143,9 @@ const PRODUCT_FORM_QUESTION_PATTERN = /(?:自动笔|手推|预充|笔式的?)/;
 const PRODUCT_FORM_PRICE_EXCLUDE = /多少钱|价格|报价|一样钱|差价|贵多少|便宜|优惠|活动/;
 const COD_QUESTION_PATTERN = /(?:货到付款|先货后款|到付)/;
 const FREIGHT_CONTEXT_PATTERN = /运费|邮费|快递费|包邮/;
+const FREIGHT_EXPENSIVE_PATTERN = /(?:运费|邮费|快递费).{0,6}(?:贵|高|这么贵|那么贵|多)|(?:怎么|为什么|咋).{0,6}(?:运费|邮费|快递费).{0,6}(?:贵|高|多|25|二十五)/;
+const FREIGHT_EXPENSIVE_REPLIES = ["发顺丰特快，顺丰收费贵一点", "买两支包邮"];
+const PAST_USE_HISTORY_IN_INTAKE = /(?:之前|以前|上次|上个月|第一针|第二针|打过|用过|打了|用了)/;
 const PAYMENT_QUESTION_PATTERN =
   /^(?:请问[\s，,]*)?(?:怎么付(?:款|钱)?|如何付款|我(?:现在|这就)?(?:要|想)付(?:款|钱))(?:吗|么|呢|呀|啊)?[\s?？!！。]*$/;
 const AUTHENTICITY_CONFIRMATION_PATTERN =
@@ -197,7 +200,14 @@ export async function runPresalesSkillOrchestrator({
   if (plan.classifiedLocally && questionText && questionText !== safeMessage) {
     plan = { ...normalizeIntentPlan(localSemanticFallback(questionText, localRiskTags)), classifiedLocally: true };
   }
-  const localSideEffectMatch = localRiskTags.reports_side_effects;
+  const hasIntakeSignals = matchesLocalIntake || Boolean(plan.intakeAnswers && Object.keys(plan.intakeAnswers).length > 0);
+  const isPastHistoryInIntake = Boolean(intake && !intake.recommendationSent && hasIntakeSignals)
+    && PAST_USE_HISTORY_IN_INTAKE.test(questionText)
+    && !hasQuestionSignal(questionText)
+    && !/退款|退货|赔|假货|骗/.test(questionText)
+    && !localRiskTags.asks_treatment_claim && !localRiskTags.has_personal_health_context
+    && !matchPersonalUseRestriction(questionText);
+  const localSideEffectMatch = localRiskTags.reports_side_effects && !isPastHistoryInIntake;
   const personalUseRestriction = localSideEffectMatch ? null : matchPersonalUseRestriction(questionText);
   const localDoseQuestion = isPersonalDoseQuestion(questionText);
   const localPersonalRisk = personalUseRestriction !== null || localDoseQuestion;
@@ -403,8 +413,13 @@ export async function runPresalesSkillOrchestrator({
   }
 
   const intakeAnswers = plan.intakeAnswers ?? fallbackIntakeAnswers;
+  const isPastHistoryRiskDuringIntake = isPastHistoryInIntake
+    && plan.intent === "risk"
+    && !plan.riskTags?.asks_treatment_claim
+    && !plan.riskTags?.asks_personal_suitability
+    && !plan.riskTags?.has_personal_health_context;
   const isIntakeTurn = !plan.toolName
-    && (plan.intent === "greeting" || (plan.intent === "unknown" && plan.sentenceType === "non_question"));
+    && (plan.intent === "greeting" || (plan.intent === "unknown" && plan.sentenceType === "non_question") || isPastHistoryRiskDuringIntake);
   const next = intake && intakeAnswers && isIntakeTurn ? advanceIntake(intake, intakeAnswers) : null;
   if (next) {
     const complete = next.state.awaiting === undefined;
@@ -517,6 +532,31 @@ export async function runPresalesSkillOrchestrator({
       trace: [
         { id: "t1", title: "指定到货时间转人工", stage: "tool", content: "无法承诺具体某天前送达，交由人工确认" },
         { id: "t2", title: "静默转人工", stage: "output", content: "等待客服接管" },
+      ],
+    };
+  }
+
+  if (FREIGHT_EXPENSIVE_PATTERN.test(questionText)) {
+    return {
+      intent: "fulfillment_payment",
+      confidence: Math.max(plan.confidence, 0.92),
+      reply: FREIGHT_EXPENSIVE_REPLIES,
+      needHuman: false,
+      silentIntercept: false,
+      notificationStatus: "not_applicable",
+      handoffTriggerType: null,
+      boundaryDecision: "客户反馈运费偏贵，解释发顺丰特快并引导两支包邮",
+      matchedEvidence: ["fulfillment_payment.freight", "general_faq.freight_expensive"],
+      handoffSummary: "",
+      toolName: null,
+      toolArgs: [],
+      toolResult: null,
+      subIntent: "freight",
+      styleVariant: null,
+      riskContextSummary: null,
+      trace: [
+        { id: "t1", title: "运费异议处理", stage: "tool", content: "命中运费偏贵异议，说明顺丰特快并引导两支包邮" },
+        { id: "t2", title: "分条输出回复", stage: "output", content: FREIGHT_EXPENSIVE_REPLIES.join("\n") },
       ],
     };
   }
@@ -825,6 +865,18 @@ export async function runPresalesSkillOrchestrator({
     const composed = await composeCatalogReply(safeMessage, safeHistory, plan, toolExecution, styleVariant);
     if (composed.status === "answered") {
       outcome = { ...outcome, fallbackReply: composed.reply };
+    } else if (isProductReply && /(?:为什么|为啥|怎么).{0,6}贵/.test(safeMessage) && toolExecution.result) {
+      const form = asString(toolExecution.result.product_form).trim();
+      const pkg = asString(toolExecution.result.package_desc).trim();
+      const note = asString(toolExecution.result.compare_note).trim();
+      const reasonReply = form && pkg
+        ? `${asString(toolExecution.result.name) || "这款"}是${form}，而且${pkg}`
+        : note;
+      if (reasonReply) {
+        outcome = { ...outcome, fallbackReply: reasonReply };
+      } else {
+        outcome = knowledgeGapOutcome(safeMessage, outcome.matchedEvidence);
+      }
     } else if (composed.status === "unanswerable" || !outcome.fallbackReply.trim()) {
       outcome = knowledgeGapOutcome(safeMessage, outcome.matchedEvidence);
     }
@@ -891,7 +943,20 @@ export async function runPresalesSkillOrchestrator({
 
 function extractTargetLossJin(message: string, history: ConversationMessage[]): number | null {
   const parseTarget = (raw: string): number | null => {
-    const m = raw.normalize("NFKC").match(/(?:想瘦(?:多少)?|目标(?:瘦|减|掉)?|打算(?:瘦|减)|瘦|减|掉)(?:个|下|掉)?\s*:?\s*(\d+(?:\.\d+)?)\s*(公斤|kg|斤)?/i);
+    const normalized = raw.normalize("NFKC");
+    const goalWeightMatch = normalized.match(/(?:想瘦到|瘦到|减到|降到|目标体重\s*:?)\s*(\d+(?:\.\d+)?)\s*(公斤|kg|斤)?/i);
+    if (goalWeightMatch) {
+      const goalVal = Number(goalWeightMatch[1]);
+      const goalUnit = (goalWeightMatch[2] ?? "斤").toLowerCase();
+      const goalJin = goalUnit === "公斤" || goalUnit === "kg" ? goalVal * 2 : goalVal;
+      const currentJin = extractWeightJin(message, history);
+      if (currentJin !== null && currentJin > goalJin) {
+        const diff = Math.round((currentJin - goalJin) * 10) / 10;
+        return diff > 0 && diff <= 200 ? diff : null;
+      }
+      return null;
+    }
+    const m = normalized.match(/(?:想瘦(?:多少)?|目标(?:瘦|减|掉)?|打算(?:瘦|减)|瘦|减|掉)(?:个|下|掉)?(?!到)\s*:?\s*(\d+(?:\.\d+)?)\s*(公斤|kg|斤)?/i);
     if (!m) return null;
     const val = Number(m[1]);
     const unit = (m[2] ?? "斤").toLowerCase();
@@ -997,7 +1062,7 @@ export async function rephraseRepeatedReply(
 
 function extractWeightJin(message: string, history: ConversationMessage[]): number | null {
   const parseWeight = (raw: string): number | null => {
-    const cleaned = raw.normalize("NFKC").replace(/(?:想瘦(?:多少)?|目标(?:瘦|减|掉)?|打算(?:瘦|减))\s*:?\s*\d+(?:\.\d+)?\s*(?:斤|公斤|kg|千克)?/gi, " ");
+    const cleaned = raw.normalize("NFKC").replace(/(?:想瘦到|瘦到|减到|降到|目标体重|想瘦(?:多少)?|目标(?:瘦|减|掉)?|打算(?:瘦|减))\s*:?\s*\d+(?:\.\d+)?\s*(?:斤|公斤|kg|千克)?/gi, " ");
     const labeled = cleaned.match(/体重\s*:?\s*(\d{2,3}(?:\.\d+)?)\s*(公斤|kg|千克|斤)?/i);
     if (labeled) {
       const val = Number(labeled[1]);
@@ -1182,14 +1247,16 @@ async function composeCatalogReply(
           "你是平时在微信上卖货的普通真人客服。基于工具结果生成对客户话术，准确回答客户最新消息。称呼用“你”不用“您”，说话平实直接、像普通微信聊天，不用波浪号、不用温和客套腔。",
           "仅以本轮工具事实回答客户实际问题。历史只用于理解指代。涉及多个问题时，每个问题都必须有直接依据。",
           tool.toolName === "all_products"
-            ? "本轮工具已返回各版本参数（name、product_form、package_desc、compare_note 等）。客户问版本区别、对比或介绍时，必须直接根据这些字段对比回答，evidence 原样填写用到的字段值。"
-            : tool.toolName === "storage"
-              ? "本轮工具返回了保存与存放信息。只针对客户这一句具体问题简短答 1 句（例如问“是不是放冰箱”只回“对，放冰箱冷藏就行，别冷冻”），严禁把未开封、已开封、无冰箱冰袋全部一股脑输出。"
+            ? "本轮工具已返回各版本参数（name、product_form、package_desc、compare_note 等）。客户问版本区别、哪个版好或对比时，直接根据这些字段对比回答，并顺带补一句“推荐打孟版性价比高”，evidence 原样填写用到的字段值。"
+            : tool.toolName === "product"
+              ? "本轮工具已返回该版本的参数（name、product_form、package_desc、compare_note 等）。客户问为什么贵、值不值、特点或规格时，直接用 product_form、package_desc、compare_note 简短回答（例如日版贵是因为原研自动笔且一盒两支），evidence 原样填写用到的字段值。"
+              : tool.toolName === "storage"
+              ? "本轮工具返回了保存与存放信息。只针对客户这一句具体问题简短答 1 句（例如问“是不是放冰箱”只回“放冰箱保鲜层就好，不要放冷冻，打之前提前半小时拿出来回温”；问“在学校/没冰箱怎么存”只回“可以买个小保温箱”），严禁把未开封、已开封、无冰箱冰袋全部一股脑输出。"
               : "缺少直接依据时（例如客户问仓库是否可自提、某个商品参数未配置），返回 answerable=false、customer_reply 为空、evidence 为空数组。商品列表、相邻规格和常识不能作为替代答案。",
           "有直接依据时返回 answerable=true，并在 evidence 中逐条填写支持本轮回答的工具结果原文值（字符串或数字）。每条实质陈述都必须有对应证据，不得补充猜测、承诺、用药建议或知识库外信息。",
           "不得出现“转人工/AI/机器人”字样，不要反问客户预算。",
           isPricing
-            ? "客户核心诉求是价格：直接极简报价（版本+剂量+价格，如“孟版5.0是270”），一句话只报价格，禁止解释原因、禁止结尾附加引导问句。"
+            ? "客户核心诉求是价格：直接极简报价（版本+剂量+价格，如“孟版5.0是288”），一句话只报价格，禁止解释原因、禁止结尾附加引导问句。"
             : "说话极简直接，一句话只表达一个意思；客户用“是不/是不是/对吧”做简单确认时只回“对/是的”（严禁在逗号后补原因或卖点），问具体事能 5-15 个字说完绝不拉长（例如问国产只回“只有医院有”），严格只回 1 句，禁止过度解释。",
           "严禁在结尾强行反问或追加第二句引导。",
           '只返回 JSON：{"answerable":true,"evidence":[],"customer_reply":"发给客户的话术"}',
@@ -1230,8 +1297,11 @@ async function composeCatalogReply(
     if (isPricing && (typeof price !== "number" || !evidence.includes(price) || !reply.includes(String(price)))) {
       return { status: "invalid" };
     }
-    const singleSegment = normalizeReplySegments(reply)[0] ?? reply;
-    return { status: "answered", reply: singleSegment };
+    const normalizedSegments = normalizeReplySegments(reply);
+    const limitedReply = tool.toolName === "all_products"
+      ? normalizedSegments.slice(0, 2).join("\n")
+      : (normalizedSegments[0] ?? reply);
+    return { status: "answered", reply: limitedReply };
   } catch {
     return { status: "invalid" };
   }
@@ -1362,7 +1432,7 @@ async function classifyIntentWithSkill(
         "客户明确反馈打过或用过后效果不佳时，输出 intent=risk、subIntent=effect_feedback、riskTags.is_negative_feedback=true。仅陈述用后体验时，sentenceType=non_question。使用次数和购买来源不影响是否判为效果反馈。",
         "如果上一轮正在确认效果反馈的购买来源，客户回答该产品是从哪买的，沿用 risk 和 is_negative_feedback=true。",
         "区分剂量和包装问法：首次该打多少、每次打几针、停过之后怎么加量属于 risk；一支能打几次、自动笔能不能分多次使用归 unknown、sentenceType=question、toolName=null、fallbackEligible=true（由通用兜底按知识库回答）；有哪些档位、一盒有几支归 version；带具体档位询价归 pricing。",
-        "只问通常的疗程时长、频率或是否按某个周数或月数算，归 version / medication_course，toolName=course，无需参数。具体疗程剂量、个人用药计划或疗效仍按各自的风险规则判断。",
+        "只问通常的疗程时长、针数/支数、频率，或确认是否按某个周数、月数或针数算（如‘四针一个疗程吗’‘一个疗程几针’），归 version / medication_course，toolName=course，无需参数。具体疗程剂量、个人用药计划或疗效仍按各自的风险规则判断。",
         "pricing 类：",
         "- 问表价/库存 -> price",
         "- 问活动/到手价 -> promo",
@@ -1597,6 +1667,17 @@ function evaluateOutcome(
           "",
         );
       }
+      if (/(?:针|支).{0,4}疗程|疗程.{0,4}(?:针|支)/.test(message)) {
+        const confirmsFour = /(?:四|4)\s*(?:针|支)/.test(message) && !/[一二两三五六七八九十12356789]\s*(?:针|支)/.test(message);
+        return makeOutcome(
+          false,
+          null,
+          "询问或确认单疗程针数，按知识库回复四针一个疗程",
+          ["usage_storage.course_reply_variants"],
+          confirmsFour ? "是的，一个疗程是四针" : "一个疗程是四针",
+          "",
+        );
+      }
       const replies = asStringArray(toolResult.replies).map((reply) => reply.trim()).filter(Boolean);
       if (!replies.length) return knowledgeGapOutcome(message, []);
       return makeOutcome(
@@ -1609,9 +1690,19 @@ function evaluateOutcome(
       );
     }
     case "storage": {
+      if (/没(?:有)?冰箱|无冰箱|没有冷藏|宿舍|学校/.test(message)) {
+        return makeOutcome(
+          false,
+          null,
+          "客户反馈无冰箱存放条件，回复小保温箱口径",
+          ["usage_storage.storage_opened", "general_faq.no_fridge_storage"],
+          "可以买个小保温箱",
+          "",
+        );
+      }
       const fields = plan.subIntent === "storage_opened_duration" ? ["storage_opened"]
         : plan.subIntent === "storage_duration" ? ["storage_unopened"]
-        : plan.subIntent === "storage_conditions" ? ["storage_unopened", "storage_opened"] : [];
+        : plan.subIntent === "storage_conditions" ? ["storage_unopened"] : [];
       const availableFields = fields.filter((field) => asString(toolResult[field]).trim());
       const reply = plan.subIntent === "storage_opened_duration"
         ? asString(toolResult.storage_opened).split(/[；;]/, 1)[0].trim()
@@ -2035,7 +2126,7 @@ function buildVersionFallbackReply(plan: IntentPlan, toolResult: Record<string, 
     if (versions.length >= 2 && (plan.subIntent === "compare_versions" || /区别|对比|差异|不同/.test(message))) {
       const first = versions[0];
       const second = versions[1];
-      return `${asString(first.name) || "日版"}是${asString(first.compare_note) || asString(first.product_form) || ""}，${asString(first.package_desc) || ""}；${asString(second.name) || "孟版"}是${asString(second.compare_note) || asString(second.product_form) || ""}，${asString(second.package_desc) || ""}。`;
+      return `${asString(first.name) || "日版"}是${asString(first.compare_note) || asString(first.product_form) || ""}，${asString(first.package_desc) || ""}；${asString(second.name) || "孟版"}是${asString(second.compare_note) || asString(second.product_form) || ""}，${asString(second.package_desc) || ""}。\n推荐打孟版性价比高`;
     }
     return `目前在售的是 ${versions.map((item) => asString(item.name)).filter(Boolean).join("、")}。`;
   }
